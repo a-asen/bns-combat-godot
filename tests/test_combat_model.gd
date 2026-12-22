@@ -9,6 +9,7 @@ func _init() -> void:
 	_test_basic_attack_and_focus()
 	_test_spender_requirements()
 	_test_blocking_and_unblockable()
+	_test_block_cone()
 	_test_dodge()
 	_test_counter_and_stance_combo()
 	_test_guard_finisher()
@@ -60,6 +61,14 @@ func _test_blocking_and_unblockable() -> void:
 	var slam: Dictionary = unblockable.resolve_incoming(Model.AttackKind.UNBLOCKABLE, true, true)
 	_check(slam.event == "knockdown" and unblockable.knocked_down, "unblockable attack ignores block and knocks down")
 	_check(unblockable.player_hp == Model.MAX_PLAYER_HP - 1, "unblockable attack deals damage")
+
+func _test_block_cone() -> void:
+	var forward := Vector2.RIGHT
+	_check(Model.is_in_block_cone(forward, Vector2(2.0, 0.0)), "front attack is inside the block cone")
+	_check(Model.is_in_block_cone(forward, Vector2(0.6, 0.8)), "angled attack inside the frontal cone is blockable")
+	_check(not Model.is_in_block_cone(forward, Vector2(0.0, 1.0)), "side attack bypasses the block cone")
+	_check(not Model.is_in_block_cone(forward, Vector2.LEFT), "back attack bypasses the block cone")
+	_check(not Model.is_in_block_cone(forward, Vector2.ZERO), "zero-length attack direction is rejected")
 
 func _test_dodge() -> void:
 	var model = Model.new()

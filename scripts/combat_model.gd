@@ -10,6 +10,7 @@ const MAX_DUMMY_HP := 8
 const COMBO_WINDOW_DURATION := 2.5
 const KNOCKDOWN_ESCAPE_DELAY := 0.35
 const KNOCKDOWN_DURATION := 2.0
+const BLOCK_FACING_DOT := 0.5
 
 var stance: int = Stance.GUARD
 var focus := 0
@@ -136,6 +137,11 @@ func try_context(in_range: bool = true, facing: bool = true) -> Dictionary:
 			"dummy_defeated": dummy_hp == 0
 		})
 	return _result(false, "no_context_action")
+
+static func is_in_block_cone(facing_direction: Vector2, attacker_direction: Vector2) -> bool:
+	if facing_direction.length_squared() < 0.001 or attacker_direction.length_squared() < 0.001:
+		return false
+	return facing_direction.normalized().dot(attacker_direction.normalized()) >= BLOCK_FACING_DOT
 
 func resolve_incoming(kind: int, in_range: bool, facing: bool) -> Dictionary:
 	if player_hp <= 0 or dummy_hp <= 0:

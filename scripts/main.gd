@@ -140,7 +140,9 @@ func _begin_dummy_attack() -> void:
 func _resolve_dummy_attack() -> void:
 	var attack_range := 145.0 if current_attack == Model.AttackKind.UNBLOCKABLE else 118.0
 	var in_range := player_pos.distance_to(dummy_pos) <= attack_range
-	var result: Dictionary = model.resolve_incoming(current_attack, in_range, _is_facing_dummy())
+	var attacker_direction := dummy_pos - player_pos
+	var in_block_cone := Model.is_in_block_cone(facing, attacker_direction)
+	var result: Dictionary = model.resolve_incoming(current_attack, in_range, in_block_cone)
 	_show_result(result)
 	dummy_state = "recover"
 	dummy_timer = 0.9
@@ -284,7 +286,11 @@ func _draw_player() -> void:
 	draw_line(player_pos, player_pos + facing * 44.0, Color.WHITE, 3.0, true)
 	if model.blocking:
 		var angle := facing.angle()
-		draw_arc(player_pos, 34.0, angle - 0.9, angle + 0.9, 32, Color(0.35, 0.85, 1.0), 5.0, true)
+		var half_angle := acos(Model.BLOCK_FACING_DOT)
+		var block_color := Color(0.25, 0.8, 1.0)
+		draw_arc(player_pos, 42.0, angle - half_angle, angle + half_angle, 48, Color(0.2, 0.6, 1.0, 0.25), 12.0, true)
+		draw_arc(player_pos, 42.0, angle - half_angle, angle + half_angle, 48, block_color, 5.0, true)
+		_draw_block_shield()
 	if model.combo_window_left > 0.0:
 		var ratio: float = model.combo_window_left / Model.COMBO_WINDOW_DURATION
 		draw_arc(player_pos, 40.0, -PI / 2.0, -PI / 2.0 + TAU * ratio, 48, Color(0.45, 1.0, 0.55), 3.0, true)
@@ -292,6 +298,22 @@ func _draw_player() -> void:
 		draw_line(player_pos, player_pos + facing * ATTACK_RANGE, Color(1.0, 1.0, 1.0, 0.35), 8.0, true)
 	if model.knocked_down:
 		_text(player_pos + Vector2(-62, 48), "KNOCKED DOWN", 15, Color(1.0, 0.65, 0.45))
+
+func _draw_block_shield() -> void:
+	var forward := facing.normalized()
+	var side := Vector2(-forward.y, forward.x)
+	var center := player_pos + forward * 48.0
+	var shield := PackedVector2Array([
+		center + forward * 12.0,
+		center + side * 15.0 - forward * 2.0,
+		center + side * 11.0 - forward * 14.0,
+		center - side * 11.0 - forward * 14.0,
+		center - side * 15.0 - forward * 2.0
+	])
+	draw_colored_polygon(shield, Color(0.2, 0.65, 1.0, 0.9))
+	var outline := shield.duplicate()
+	outline.append(shield[0])
+	draw_polyline(outline, Color(0.85, 0.95, 1.0), 2.0, true)
 
 func _draw_hud() -> void:
 	_text(Vector2(24, 36), "HP %d/%d   Focus %d/%d   Stance: %s" % [model.player_hp, Model.MAX_PLAYER_HP, model.focus, Model.MAX_FOCUS, model.stance_name()], 22, Color.WHITE)

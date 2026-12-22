@@ -38,6 +38,8 @@ Controls:
 - E: contextual riposte, finisher, or knockdown escape.
 - R: reset; Esc: quit.
 
+Blocking is directional: the shield shows the covered 120-degree frontal cone. Side and back attacks bypass it.
+
 Test sequence:
 
 1. Move within melee range and use LMB to build Focus.
@@ -46,7 +48,7 @@ Test sequence:
 4. Use Space or move away from the red attack; if hit, press E after the short delay to escape knockdown.
 5. Switch to Flow and press RMB with 2 Focus to use the spender.
 
-Validated with Godot 4.8 stable. The combat model has 30 headless checks covering resources, stances, defense, dodge, combos, knockdown recovery, and reset.
+Validated with Godot 4.8 stable. The combat model has 35 headless checks covering resources, stances, defense, dodge, combos, knockdown recovery, and reset.
 
 ## Short version
 
