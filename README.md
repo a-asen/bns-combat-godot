@@ -43,28 +43,72 @@ Controls:
 
 Blocking is directional: the shield shows the covered 120-degree frontal cone. Side and back attacks bypass it.
 
+### Directional attacks
+
+Attack direction is data, not magic numbers. `ATTACK_TUNING` in `scripts/combat_model.gd` holds one range and one cone half-angle per action: basic 65 degrees at 96 units, spender 55 at 96, grab 50 at 112, throw 90 at 170, launcher 50 at 100, aerial 180 (direction-free) at 130, riposte 70 at 110, finisher 65 at 110, and the four enemy tells at 40-60 degrees and 118-145 units. The defensive block cone stays a separate rule (`BLOCK_FACING_DOT`, 120 degrees total).
+
+- A hit only lands when the target is inside both the range and the cone when the active window resolves, so side and back hits miss.
+- The player's attack direction is committed at the start of the swing; turning the mouse afterwards does not re-aim a strike already in motion.
+- The dummy locks its attack direction when its telegraph appears. The cone, the facing line, and the strike all use that locked direction, so sidestepping or walking behind the dummy avoids the hit and the dummy never tracks you through the swing.
+
+### Timed active block
+
+- Block is a timed defence: `BLOCK_MAX_DURATION` is 2.0 seconds of continuous guard. The shield arc drains as a visible meter and the HUD shows `Block 1.4s` while it is up.
+- Every way of losing the guard goes through one helper (`_drop_guard`) and one tuning set, so the meter can never be refreshed for free:
+
+| Guard drop | Cooldown | RMB release required |
+| --- | --- | --- |
+| Voluntary release (`block_release`) | 2.0 | no, the release already happened |
+| Cancelled into an attack, stance switch, knockdown, or grab (`block_cancel`) | 2.2 | yes |
+| Blocked a hit (`block_hit`) | 2.4 | yes |
+| Duration spent (`block_expire`) | 2.6 | yes |
+
+- Each lockout is at least as long as the block itself, so the best cycle of hold -> release -> re-press is about 1.85 s of guard per 3.85 s (48% uptime). Tapping RMB, attacking out of guard, switching stance, or mashing through the cooldown cannot extend that.
+- Raising the guard checks all four lockouts and the release flag, so any refresh path fails until both are satisfied.
+- Stance switches and grabs never clear the release requirement, and a knocked-down or grabbed player cannot act at all (see the action gate below).
+
+### Motion commitment and animation
+
+Player actions and enemy attacks run a start-up, active, and recovery window from `ACTION_TIMING`:
+
+| Action | Start-up | Active | Recovery | Movement during start-up + active |
+| --- | --- | --- | --- | --- |
+| Basic attack | 0.10 | 0.10 | 0.20 | rooted |
+| Focus burst | 0.14 | 0.12 | 0.26 | rooted |
+| Riposte / finisher | 0.08 / 0.12 | 0.10 / 0.12 | 0.18 / 0.24 | rooted |
+| Grab / throw | 0.10 / 0.12 | 0.08 / 0.10 | 0.16 / 0.24 | 15% / rooted |
+| Launcher / aerial | 0.12 / 0.08 | 0.12 / 0.10 | 0.22 / 0.20 | rooted / 20% |
+| Enemy tells | 0.9-1.1 | 0.12-0.14 | 0.9-1.0 | n/a |
+
+- Damage is no longer dealt on the key press: the action commits, and the hit resolves in its active window. A target that is no longer in the cone or range at that moment produces `attack_miss`, and the cooldown is already spent.
+- Start-up and the active window reject other input (`committed`), root or slow movement, and the hint line reports the lock. Recovery allows new actions (dodge can cancel it) and moves at 60% speed.
+- Dodge and dash keep their own directed movement and are never scaled by the commitment.
+- Gray-box animation is procedural: a wind-up line, a sweeping weapon arc sized by the action cone, a lunge ghost, a fading follow-through, a draining block meter with a raise pulse and a "BLOCK SPENT" flash, and shake/flash hit reactions.
+
 ### Cooldowns
 
-Every combat action draws from one data-driven cooldown table in `scripts/combat_model.gd` (`COOLDOWN_DURATIONS`), and the HUD lists each action with the seconds it has left in a panel beside the arena, so it never covers play or a tell. Raw movement, mouse aim, soft lock, and the camera are never gated.
+Every combat action draws from one data-driven cooldown table in `scripts/combat_model.gd` (`COOLDOWN_DURATIONS`), and the HUD lists each action with the seconds it has left. The window is 1120x700: the arena occupies x 32-808 and the cooldown sidebar sits at x 928-1104, beyond the longest swing arc measured from the rightmost player position (784 + 130 = 914), so neither play nor the cooldown text is ever occluded. The sidebar is drawn last and outside the arena. Raw movement, mouse aim, soft lock, and the camera are never gated.
 
-- A successful action starts its cooldown. Failed range, facing, stance, or resource checks are free, and a failed combo attempt leaves its window open.
-- A block that stops a hit drops the guard, starts the longer blocked-hit cooldown, and requires an RMB release before blocking again, so holding RMB cannot create a permanent block. Only that release clears the requirement; stance switches and grabs do not. Releasing an active block starts a short release cooldown.
+- A successful action starts its cooldown. Failed range, cone, stance, resource, or crowd-control checks are free, and a failed combo attempt leaves its window open.
+- Crowd control wins over offence: while knocked down or grabbed, basic attack, Focus burst, grab, launcher, and stance switch all answer `unavailable`, and only the contextual escape (after its delay) and dodge are available as before.
+- Focus is paid when the Focus burst commits (`focus -= 2` in `try_spender`), not when the hit lands, so a whiffed burst keeps its cost and its cooldown. A failed stance, Focus, cone, or range pre-check still costs nothing.
 - Dodge and dash are separate tools: only dodge avoids attacks.
 - Grab (F, Flow) holds the dummy for a short window; a second F throws it for damage and a knockdown. Launcher (C, Guard) puts the dummy airborne and opens the aerial window; Q and then C finishes it for bonus damage and a knockdown. An expired window releases or lands the target cleanly, and target control interrupts the dummy's attack cycle.
 - The dummy cycles four tells: yellow blockable, cyan counterable, red unblockable, and a purple grab that ignores block and applies a grabbed state, escaped with E after a short delay or recovered automatically.
 
 Test sequence:
 
-1. Move within melee range and use LMB to build Focus.
-2. Hold RMB while facing the yellow attack, then release RMB and watch the block cooldowns in the HUD.
+1. Move within melee range and use LMB to build Focus. Note that the swing locks you in place for about a third of a second.
+2. Hold RMB while facing the yellow attack and watch the block meter drain; hold past 2 seconds to see the guard break, then release RMB and wait out the lockout. Try tapping RMB or attacking out of guard: the meter will not come back early.
 3. Press E during the cyan riposte window, then Q and E for the stance-combo finisher.
-4. Use Space or move away from the red attack; if hit, press E after the short delay to escape knockdown.
-5. When the purple grab tell appears, dodge with Space or step out of range; if the grab lands, press E after the short delay to break free.
+4. Watch the red tell's cone, then sidestep out of the locked cone with Space or by walking; if hit, press E after the short delay to escape knockdown.
+5. When the purple grab tell appears, dodge with Space or step out of its cone; if the grab lands, press E after the short delay to break free.
 6. In Flow stance, press F to grab the dummy and F again to throw it.
 7. In Guard stance, press C to launch the dummy, then Q and C for the aerial follow-up.
-8. Switch to Flow and press RMB with 2 Focus to use the spender.
+8. Try hitting the dummy from behind: side and back swings miss because the direction was committed at the start. Get knocked down or grabbed and confirm offence is refused until you escape.
+9. Switch to Flow and press RMB with 2 Focus to use the spender.
 
-Validated with Godot 4.8 stable. The combat model has 156 headless checks covering every cooldown, resources, stances, defense, block lockout, dodge, dash, grab and throw, launcher and aerial combos, grabs and escapes, combos, crowd-control recovery, and reset.
+Validated with Godot 4.8 stable. The combat model has 298 headless checks covering direction and cone rules for every action, committed directions, active-window resolution and boundary expiry, start-up/active/recovery lockdown and movement scaling, crowd-control action gating, timed block with expiry, guard-cancel and release/repress lockouts, the Focus cost of a whiffed burst, every cooldown, resources, stances, defense, dodge, dash, grab and throw, launcher and aerial combos, enemy direction locking, grabs and escapes, crowd-control recovery, and reset.
 
 ## Short version
 
