@@ -21,6 +21,13 @@ public static class CombatArena
 
 	public static Vector3 RightFromYaw(float yaw) => new(Mathf.Cos(yaw), 0f, -Mathf.Sin(yaw));
 
+	/// <summary>Right vector for an arbitrary forward direction on the XZ plane.</summary>
+	public static Vector3 RightOf(Vector3 forward)
+	{
+		var flat = Flat(forward);
+		return flat.LengthSquared() < 0.000001f ? Vector3.Right : new Vector3(-flat.Z, 0f, flat.X).Normalized();
+	}
+
 	/// <summary>Camera-relative move direction from WASD input (x = right, y = forward).</summary>
 	public static Vector3 DesiredDirection(Vector2 input, float cameraYaw)
 	{

@@ -85,24 +85,42 @@ public static class SceneTests
 		c.Check(Mathf.Abs(launcherArc.X - throwArc.X) > 0.1f && Mathf.Abs(launcherArc.Z - throwArc.Z) > 0.1f,
 			"the swing arc mesh rebuilds for launcher after throw despite equal totals");
 
-		// The same arc node doubles as the block-spent flash and must follow the player.
+		// Toggle guard: raising it keeps the shield up with no duration limit, and a
+		// blocked tell shows the deflection without lowering the guard.
 		main.Model.Reset();
 		main.PlayerPos = new Vector3(-5.5f, 0f, 4.5f);
 		main.DummyPos = new Vector3(0.2f, 0f, 0f);
-		Input.ActionPress("secondary");
-		main._Process(1.0 / 60.0);
-		var blockedInScene = main.Model.Blocking;
-		var expiredInScene = false;
-		for (var i = 0; i < 200 && !expiredInScene; i++)
+		var shield = main.GetNodeOrNull<MeshInstance3D>("PlayerRoot/BlockShield");
+		c.Check(shield != null && !shield.Visible, "the shield is hidden while the guard is down");
+		c.Check(main.Model.TryRaiseGuard(), "the toggle guard can be raised");
+		main._Process(1.0f / 60f);
+		c.Check(main.Model.Blocking && shield.Visible, "the shield shows while the toggle guard is up");
+		for (var i = 0; i < 300; i++)
 		{
-			main._Process(1.0 / 60.0);
-			expiredInScene = !main.Model.Blocking;
+			main._Process(1.0f / 60f);
 		}
 
-		Input.ActionRelease("secondary");
-		c.Check(blockedInScene && expiredInScene, "holding RMB past the duration breaks the guard in the scene");
-		c.Check(swingArc.Visible && Distance(swingArc.GlobalPosition, main.PlayerPos) <= 0.1f,
-			"the block-spent flash is drawn at the player, not at the world origin");
+		c.Check(main.Model.Blocking && shield.Visible, "the shield stays up with no duration or lockout");
+
+		main.PlayerPos = new Vector3(-1.4f, 0f, 0f);
+		main.DummyPos = new Vector3(0.2f, 0f, 0f);
+		Input.ActionPress("soft_lock"); // face the dummy so the 120 degree cone covers it
+		main._Process(1.0f / 60f);
+		main.Model.TryRaiseGuard();
+		var blockedSeen = false;
+		for (var i = 0; i < 600 && !blockedSeen; i++)
+		{
+			main._Process(1.0f / 60f);
+			blockedSeen = main.Model.LastEvent == "blocked";
+		}
+
+		Input.ActionRelease("soft_lock");
+		c.Check(blockedSeen, "a blockable tell is blocked by the toggle guard");
+		c.Check(main.Message.Contains("Guard stays up"), "the blocked message reflects the toggle guard");
+		c.Check(main.Model.Blocking && shield.Visible, "a blocked hit keeps the toggle guard raised");
+		c.Check(main.Fx.DeflectVisible, "a blocked hit spawns the deflection arc");
+		c.Check(Distance(main.Fx.GetNode<Node3D>("DeflectArc").GlobalPosition, main.PlayerPos) < 1.5f,
+			"the deflection arc is drawn at the player");
 
 		// Target control must pause and then resume the dummy's cycle.
 		main.Model.Reset();

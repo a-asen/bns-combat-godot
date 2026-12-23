@@ -22,9 +22,12 @@ public static class ModelTests
 		ActiveWindow(c);
 		CommitmentLockdown(c);
 		BlockBasics(c);
-		BlockDuration(c);
-		BlockLockouts(c);
-		GuardDropsOnCrowdControl(c);
+		ToggleGuard(c);
+		GuardLoweredByCombatActions(c);
+		GuardSurvivesCrowdControl(c);
+		JumpRules(c);
+		EscapeCooldowns(c);
+		ContextPrompt(c);
 		DodgeAndDash(c);
 		RiposteAndFinisher(c);
 		ComboWhiffs(c);
@@ -119,10 +122,22 @@ public static class ModelTests
 		c.Check(complete, "every action has a cooldown, a HUD label and starts ready");
 		c.Check(CombatModel.ActionOrder.Length == CombatModel.CooldownDurations.Count,
 			"the HUD order lists every cooldown action once");
-		c.Check(CombatModel.CooldownDurations["block_release"] >= CombatModel.BlockMaxDuration,
-			"guard-drop lockouts are at least as long as the block itself");
-		c.Check(CombatModel.CooldownDurations["block_expire"] > CombatModel.CooldownDurations["block_hit"],
-			"a spent duration is the longest guard-drop lockout");
+		var obsolete = new[] { "block_release", "block_cancel", "block_hit", "block_expire" };
+		var leftovers = 0;
+		foreach (var action in obsolete)
+		{
+			if (CombatModel.CooldownDurations.ContainsKey(action) || CombatModel.CooldownLabels.ContainsKey(action)
+				|| System.Array.IndexOf(CombatModel.ActionOrder, action) >= 0)
+			{
+				leftovers++;
+			}
+		}
+
+		c.Check(leftovers == 0, "no obsolete timed-block cooldown rows remain anywhere");
+		c.Check(CombatModel.CooldownDurations.ContainsKey("jump"), "Space jump has its own cooldown");
+		c.Check(Mathf.IsEqualApprox(CombatModel.CooldownDurations["knockdown_escape"], 4f)
+			&& Mathf.IsEqualApprox(CombatModel.CooldownDurations["grab_escape"], 4f),
+			"knockdown and grab escapes use a 4 second cooldown");
 	}
 
 	private static bool Combinable(CombatModel model)
@@ -283,7 +298,7 @@ public static class ModelTests
 		var rejected = Act(model, "basic");
 		c.Check(!rejected.Ok && rejected.Event == "committed", "input is rejected during the commitment");
 		c.Check(!model.TryDodge().Ok && !model.TryDash().Ok, "dodge and dash cannot cancel the start-up");
-		c.Check(!model.SetBlocking(true), "block cannot be raised during the commitment");
+		c.Check(!model.TryRaiseGuard(), "guard cannot be raised during the commitment");
 		c.Check(model.GetContextHint().StartsWith("Committed"), "the hint reports the committed lock");
 		model.Tick(CombatModel.Timing("basic_attack").Startup + 0.01f);
 		c.Check(model.CommitPhase == CombatModel.PhaseActive && model.HasPendingHit(),
@@ -301,17 +316,16 @@ public static class ModelTests
 	private static void BlockBasics(Checker c)
 	{
 		var model = new CombatModel();
-		c.Check(model.SetBlocking(true), "the guard raises when ready");
+		c.Check(model.TryRaiseGuard(), "RMB raises the guard in Guard stance");
 		var blocked = model.ResolveIncoming(AttackKind.Blockable, true, true);
-		c.Check(blocked.Event == "blocked" && model.PlayerHp == CombatModel.MaxPlayerHp,
-			"a facing Guard block stops a blockable hit");
-		c.Check(!model.Blocking, "a blocked hit drops the guard");
-		c.Check(model.CooldownLeft("block_hit") > 0f, "a blocked hit starts the impact lockout");
-		c.Check(!model.BlockReleased, "a blocked hit requires a fresh RMB release");
-		c.Check(!model.SetBlocking(true), "holding RMB cannot re-raise after a blocked hit");
+		c.Check(blocked.Event == "blocked" && blocked.Blocked && model.PlayerHp == CombatModel.MaxPlayerHp,
+			"a facing Guard block stops a blockable hit and reports it");
+		c.Check(model.Blocking, "a blocked hit keeps the toggle guard raised");
+		c.Check(!model.TryRaiseGuard(), "pressing RMB while the guard is already up is a no-op");
+		c.Check(model.Blocking, "the no-op raise leaves the guard up");
 
 		var exposed = new CombatModel();
-		exposed.SetBlocking(true);
+		exposed.TryRaiseGuard();
 		c.Check(exposed.ResolveIncoming(AttackKind.Blockable, true, false).Event == "hit",
 			"blocking fails outside the 120 degree cone");
 		c.Check(!CombatModel.IsInBlockCone(Forward, Side), "a side attack bypasses the block cone");
@@ -321,124 +335,220 @@ public static class ModelTests
 
 		var flow = new CombatModel();
 		flow.SwitchStance();
-		c.Check(!flow.SetBlocking(true), "Flow stance cannot hold a block");
+		c.Check(!flow.TryRaiseGuard(), "Flow stance cannot raise a guard");
 	}
 
-	private static void BlockDuration(Checker c)
+	private static void ToggleGuard(Checker c)
 	{
 		var model = new CombatModel();
-		c.Check(model.SetBlocking(true), "block raises with a duration meter");
-		c.Check(model.BlockRatio() == 1f, "the meter starts full");
-		model.Tick(CombatModel.BlockMaxDuration * 0.5f);
-		c.Check(model.Blocking && model.BlockRatio() <= 0.55f, "the meter drains while block is held");
-		model.Tick(CombatModel.BlockMaxDuration);
-		c.Check(!model.Blocking && model.LastEvent == "block_expired", "holding past the duration breaks the guard");
-		c.Check(model.BlockRatio() == 0f, "the spent meter reads empty");
-		c.Check(model.CooldownLeft("block_expire") > 0f, "expiry starts its own cooldown");
-		c.Check(!model.SetBlocking(true), "holding RMB cannot re-raise a spent block");
-		model.SetBlocking(false);
-		c.Check(!model.SetBlocking(true), "a release alone does not skip the expiry cooldown");
-		model.Tick(CombatModel.CooldownDurations["block_expire"] + 0.01f);
-		c.Check(model.SetBlocking(true), "block returns after the expiry cooldown and a real release");
-		c.Check(model.BlockRatio() == 1f, "a fresh block refills the meter");
+		c.Check(model.TryRaiseGuard(), "the guard raises on RMB press");
+		model.Tick(30f);
+		c.Check(model.Blocking, "the guard has no maximum duration and never expires");
+		c.Check(!model.TryRaiseGuard(), "a second RMB press while raised is a no-op");
+		c.Check(model.Blocking, "the no-op press does not toggle the guard off");
+		model.LowerGuard();
+		c.Check(!model.Blocking, "LowerGuard is the only way down");
+		c.Check(!model.TryRaiseGuard() == false, "the guard can be raised again immediately");
+		c.Check(model.Blocking && model.CooldownLeft("basic_attack") == 0f,
+			"raising the guard starts no cooldown at all");
+
+		var cc = new CombatModel();
+		cc.TryRaiseGuard();
+		cc.Tick(1f);
+		cc.LowerGuard();
+		c.Check(!cc.Blocking, "lowering the guard is immediate and free");
 	}
 
-	private static void BlockLockouts(Checker c)
+	private static void GuardLoweredByCombatActions(Checker c)
 	{
-		var guardCancel = new CombatModel();
-		guardCancel.SetBlocking(true);
-		guardCancel.Tick(0.5f);
-		var started = Act(guardCancel, "basic");
-		c.Check(started.Ok && !guardCancel.Blocking, "committing an attack out of guard drops the guard");
-		c.Check(guardCancel.CooldownLeft("block_cancel") > 0f, "a guard-cancel starts the shared re-block cooldown");
-		c.Check(!guardCancel.BlockReleased, "a guard-cancel also requires a real RMB release");
-		for (var i = 0; i < 400; i++)
+		// Every combat-action input lowers the guard, even when the action itself
+		// fails its own cooldown, stance or resource check.
+		foreach (var action in new[] { "basic", "spender", "grab", "launcher", "context" })
 		{
-			guardCancel.SetBlocking(true);
-			guardCancel.Tick(0.01f);
+			var model = new CombatModel();
+			model.TryRaiseGuard();
+			Act(model, action);
+			c.Check(!model.Blocking, $"the {action} input lowers the toggle guard");
 		}
 
-		c.Check(!guardCancel.Blocking, "holding RMB through a guard-cancel cannot refresh the block");
-		guardCancel.SetBlocking(false);
-		guardCancel.Tick(CombatModel.CooldownDurations["block_cancel"] + 0.01f);
-		c.Check(guardCancel.SetBlocking(true), "the guard returns after a release and the cancel lockout");
-
-		var tap = new CombatModel();
-		tap.SetBlocking(true);
-		tap.Tick(1f);
-		tap.SetBlocking(false);
-		tap.SetBlocking(true);
-		c.Check(!tap.Blocking && tap.BlockRatio() == 0f, "an instant release and repress cannot refresh the meter");
-
-		var stanceTap = new CombatModel();
-		stanceTap.SetBlocking(true);
-		stanceTap.Tick(1f);
-		stanceTap.SwitchStance();
-		c.Check(!stanceTap.Blocking && stanceTap.CooldownLeft("block_cancel") > 0f,
-			"switching stance out of guard is a guard drop, not a free refresh");
-		stanceTap.Tick(CombatModel.CooldownDurations["stance_switch"] + 0.01f);
-		stanceTap.SwitchStance();
-		c.Check(!stanceTap.SetBlocking(true), "stance dancing cannot re-raise the guard inside the lockout");
-
-		var duty = new CombatModel();
-		var blockedTime = 0f;
-		var elapsed = 0f;
-		for (var i = 0; i < 2000; i++)
+		foreach (var action in new[] { "dodge", "dash", "jump", "stance" })
 		{
-			duty.SetBlocking(true);
-			duty.Tick(0.01f);
-			elapsed += 0.01f;
-			if (duty.Blocking)
+			var model = new CombatModel();
+			model.TryRaiseGuard();
+			switch (action)
 			{
-				blockedTime += 0.01f;
+				case "dodge":
+					model.TryDodge();
+					break;
+				case "dash":
+					model.TryDash();
+					break;
+				case "jump":
+					model.TryJump();
+					break;
+				default:
+					model.SwitchStance();
+					break;
 			}
 
-			if (duty.Blocking && duty.BlockTimeLeft < 0.15f)
-			{
-				duty.SetBlocking(false);
-			}
+			c.Check(!model.Blocking, $"the {action} input lowers the toggle guard");
 		}
 
-		c.Check(blockedTime / elapsed <= 0.55f, "tapping RMB cannot hold the guard for most of the fight");
+		var failing = new CombatModel();
+		failing.TryRaiseGuard();
+		var spender = failing.TrySpender(Forward); // Guard stance: the burst cannot start
+		c.Check(!spender.Ok && spender.Event == "requires_flow", "a failing action really failed");
+		c.Check(!failing.Blocking, "a failed action still lowers the guard");
+
+		var failingGrab = new CombatModel();
+		failingGrab.TryRaiseGuard();
+		failingGrab.TryGrab(Forward); // Guard: grab requires Flow
+		c.Check(!failingGrab.Blocking, "a wrong-stance grab input lowers the guard");
+		c.Check(failingGrab.TryGrab(Forward).Event == "requires_flow", "…and the grab did fail");
+
+		var movement = new CombatModel();
+		movement.TryRaiseGuard();
+		movement.Tick(5f);
+		c.Check(movement.Blocking, "movement and time do not lower the guard");
+		var blocked = movement.ResolveIncoming(AttackKind.Blockable, true, true);
+		c.Check(blocked.Event == "blocked" && movement.Blocking, "a blocked hit keeps the guard");
+		var hit = movement.ResolveIncoming(AttackKind.Counterable, true, true);
+		c.Check(hit.Event == "hit" && movement.Blocking, "a hit through the guard does not lower it");
 	}
 
-	private static void GuardDropsOnCrowdControl(Checker c)
+	private static void GuardSurvivesCrowdControl(Checker c)
 	{
-		// A slam that breaks an active guard must use the shared guard-drop path.
 		var slam = new CombatModel();
-		c.Check(slam.SetBlocking(true) && slam.BlockRatio() == 1f, "the guard is up before the slam");
+		c.Check(slam.TryRaiseGuard(), "the guard is up before the slam");
 		var knockdown = slam.ResolveIncoming(AttackKind.Unblockable, true, true);
 		c.Check(knockdown.Event == "knockdown" && slam.KnockedDown, "the slam knocks the player down");
-		c.Check(!slam.Blocking && slam.BlockRatio() == 0f, "the slam drops the guard");
-		c.Check(slam.CooldownLeft("block_cancel") > 0f, "the slam starts the shared re-block cooldown");
-		c.Check(!slam.BlockReleased, "the slam requires a real RMB release");
+		c.Check(slam.Blocking, "knockdown does not lower the toggle guard");
+		// An airborne player is not hit by the slam at all, so the jump survives it…
+		var airborne = new CombatModel();
+		c.Check(airborne.TryJump().Ok && airborne.IsJumping(), "a jump starts before the slam");
+		var avoidedSlam = airborne.ResolveIncoming(AttackKind.Unblockable, true, true);
+		c.Check(avoidedSlam.Event == "avoided" && airborne.IsJumping() && !airborne.KnockedDown,
+			"an airborne player keeps jumping through the red slam");
+
+		// …while a grab still lands and cancels the jump.
+		var grabbedMidAir = new CombatModel();
+		c.Check(grabbedMidAir.TryJump().Ok && grabbedMidAir.IsJumping(), "a jump starts before the grab");
+		var midAirGrab = grabbedMidAir.ResolveIncoming(AttackKind.Grab, true, true);
+		c.Check(midAirGrab.Event == "grabbed" && grabbedMidAir.Grabbed && !grabbedMidAir.IsJumping(),
+			"a grab cancels an airborne jump");
 		slam.Tick(CombatModel.KnockdownDuration + 0.01f);
-		c.Check(!slam.KnockedDown, "knockdown auto-recovers");
-		c.Check(!slam.SetBlocking(true), "holding RMB cannot re-block straight out of a slam");
-		slam.SetBlocking(false);
-		c.Check(!slam.SetBlocking(true), "a release alone does not skip the slam lockout");
-		slam.Tick(CombatModel.CooldownDurations["block_cancel"] + 0.01f);
-		c.Check(slam.SetBlocking(true), "the guard returns once the slam lockout and release are done");
+		c.Check(!slam.KnockedDown && slam.Blocking, "the guard is still up after recovering");
+		c.Check(!slam.TryRaiseGuard(), "pressing RMB while already blocking stays a no-op");
 
 		var grab = new CombatModel();
-		c.Check(grab.SetBlocking(true) && grab.Blocking, "the guard is up before the grab");
+		c.Check(grab.TryRaiseGuard(), "the guard is up before the grab");
 		var grabbed = grab.ResolveIncoming(AttackKind.Grab, true, true);
-		c.Check(grabbed.Event == "grabbed" && grab.Grabbed, "the grab applies its control state");
-		c.Check(!grab.Blocking && grab.BlockRatio() == 0f, "the grab drops the guard");
-		c.Check(grab.CooldownLeft("block_cancel") > 0f, "the grab starts the shared re-block cooldown");
-		c.Check(!grab.BlockReleased, "the grab requires a real RMB release");
+		c.Check(grabbed.Event == "grabbed" && grab.Blocking, "a grab does not lower the toggle guard");
 		grab.Tick(CombatModel.GrabEscapeDelay + 0.01f);
 		c.Check(grab.TryContext(Vector3.Right).Event == "grab_escape", "the grab can still be escaped");
-		c.Check(!grab.SetBlocking(true), "holding RMB cannot re-block straight out of a grab");
-		grab.SetBlocking(false);
-		c.Check(!grab.SetBlocking(true), "a release alone does not skip the grab lockout");
-		grab.Tick(CombatModel.CooldownDurations["block_cancel"] + 0.01f);
-		c.Check(grab.SetBlocking(true), "the guard returns after the grab lockout and a release");
+		c.Check(!grab.Blocking, "the escape input lowers the guard (it is a combat action)");
 
-		var unguarded = new CombatModel();
-		unguarded.ResolveIncoming(AttackKind.Unblockable, true, true);
-		c.Check(unguarded.CooldownLeft("block_cancel") == 0f,
-			"crowd control without an active guard starts no block cooldown");
+		var unable = new CombatModel();
+		unable.ResolveIncoming(AttackKind.Grab, true, true);
+		c.Check(!unable.TryRaiseGuard(), "a grabbed player cannot raise a new guard");
+		var down = new CombatModel();
+		down.ResolveIncoming(AttackKind.Unblockable, true, true);
+		c.Check(!down.TryRaiseGuard(), "a knocked-down player cannot raise a new guard");
+	}
+
+	private static void JumpRules(Checker c)
+	{
+		var model = new CombatModel();
+		c.Check(model.TryJump().Ok && model.IsJumping(), "Space starts a jump");
+		c.Check(model.CooldownLeft("jump") > 0f, "the jump starts its cooldown");
+		c.Check(model.JumpProgress() >= 0f && model.JumpProgress() <= 1f, "the jump exposes a 0..1 progress");
+		model.Tick(CombatModel.CooldownDurations["jump"] + 0.01f);
+		c.Check(!model.IsJumping(), "the airborne state ends when the jump finishes");
+
+		// Airborne avoids the whole red attack, and only that one.
+		var airborne = new CombatModel();
+		airborne.TryJump();
+		var red = airborne.ResolveIncoming(AttackKind.Unblockable, true, true);
+		c.Check(red.Event == "avoided" && airborne.PlayerHp == CombatModel.MaxPlayerHp && !airborne.KnockedDown,
+			"an airborne player avoids the entire red slam");
+
+		foreach (var kind in new[] { AttackKind.Blockable, AttackKind.Counterable, AttackKind.Grab })
+		{
+			var hit = new CombatModel();
+			hit.TryJump();
+			var result = hit.ResolveIncoming(kind, true, true);
+			c.Check(result.Event != "avoided", $"jumping does not avoid a {kind} attack");
+		}
+
+		var grounded = new CombatModel();
+		var slam = grounded.ResolveIncoming(AttackKind.Unblockable, true, true);
+		c.Check(slam.Event == "knockdown" && grounded.KnockedDown, "the red slam still knocks down a grounded player");
+
+		var guard = new CombatModel();
+		guard.TryRaiseGuard();
+		var jump = guard.TryJump();
+		c.Check(jump.Ok && !guard.Blocking, "jump input lowers the toggle guard");
+		c.Check(jump.Ok, "jump still started");
+	}
+
+	private static void EscapeCooldowns(Checker c)
+	{
+		c.Check(Mathf.IsEqualApprox(CombatModel.CooldownDurations["knockdown_escape"], 4f),
+			"the knockdown escape cooldown is 4 s");
+		c.Check(Mathf.IsEqualApprox(CombatModel.CooldownDurations["grab_escape"], 4f),
+			"the grab escape cooldown is 4 s");
+		c.Check(CombatModel.CooldownLabels["knockdown_escape"].Contains("KD")
+			&& CombatModel.CooldownLabels["grab_escape"].Contains("grab"), "escape labels are unchanged in wording");
+
+		var down = new CombatModel();
+		down.ResolveIncoming(AttackKind.Unblockable, true, true);
+		down.Tick(CombatModel.KnockdownEscapeDelay + 0.01f);
+		c.Check(down.TryContext(Vector3.Right).Event == "escape", "the knockdown escape still works");
+		c.Check(Mathf.IsEqualApprox(down.CooldownLeft("knockdown_escape"), 4f),
+			"the knockdown escape starts its new 4 s cooldown after success");
+
+		var grab = new CombatModel();
+		grab.ResolveIncoming(AttackKind.Grab, true, true);
+		grab.Tick(CombatModel.GrabEscapeDelay + 0.01f);
+		c.Check(grab.TryContext(Vector3.Right).Event == "grab_escape", "the grab escape still works");
+		c.Check(grab.CooldownLeft("grab_escape") > 3.5f, "the grab escape starts its 4 s cooldown after success");
+
+		var auto = new CombatModel();
+		auto.ResolveIncoming(AttackKind.Unblockable, true, true);
+		auto.Tick(CombatModel.KnockdownDuration + 0.01f);
+		c.Check(!auto.KnockedDown && auto.LastEvent == "auto_recover",
+			"automatic knockdown recovery timing is unchanged");
+	}
+
+	private static void ContextPrompt(Checker c)
+	{
+		var none = new CombatModel();
+		c.Check(none.ContextActionName() == "" && none.ContextPromptText().Contains("no context action"),
+			"the E prompt reports when nothing is available");
+		c.Check(none.ContextPromptText().StartsWith("E"), "the E prompt is prefixed with the key");
+
+		var riposte = new CombatModel();
+		riposte.OpenCounterWindow(0.4f);
+		c.Check(riposte.ContextActionName() == "RIPOSTE", "the prompt names the riposte");
+		c.Check(riposte.ContextPromptText().Contains("RIPOSTE") && riposte.ContextPromptText().Contains("window"),
+			"the riposte prompt includes its window time");
+
+		var finisher = new CombatModel();
+		finisher.OpenCounterWindow(0.4f);
+		finisher.TryContext(Vector3.Right);
+		AdvanceToHit(finisher, Near);
+		Finish(finisher);
+		c.Check(finisher.ComboWindowLeft > 0f && finisher.ContextActionName() == "FINISHER",
+			"the prompt names the finisher when the combo window is open");
+
+		var down = new CombatModel();
+		down.ResolveIncoming(AttackKind.Unblockable, true, true);
+		c.Check(down.ContextActionName() == "ESCAPE KNOCKDOWN", "the prompt names the knockdown escape");
+		c.Check(down.ContextPromptText().Contains("unlocks") || down.ContextPromptText().Contains("ready"),
+			"the knockdown prompt explains the delay");
+		var grab = new CombatModel();
+		grab.ResolveIncoming(AttackKind.Grab, true, true);
+		c.Check(grab.ContextActionName() == "ESCAPE GRAB", "the prompt names the grab escape");
 	}
 
 	private static void DodgeAndDash(Checker c)
@@ -634,7 +744,7 @@ public static class ModelTests
 			"a sidestep beats the locked cone");
 
 		var blocked = new CombatModel();
-		blocked.SetBlocking(true);
+		blocked.TryRaiseGuard();
 		blocked.BeginEnemyAttack(AttackKind.Blockable, new Vector3(-2f, 0f, 0f));
 		blocked.Tick(0.91f);
 		c.Check(blocked.ResolveEnemyAttack(new Vector3(-2f, 0f, 0f), true).Event == "blocked",
@@ -669,7 +779,10 @@ public static class ModelTests
 			"the riposte hint offers the swing and warns it can whiff");
 		c.Check(!new CombatModel().GetContextHint().Contains("in front"),
 			"the default hint does not demand a target to start a launcher or grab");
-		c.Check(new CombatModel().BlockStatus() == "Block ready", "the HUD reports a ready guard");
+		c.Check(new CombatModel().BlockStatus() == "guard down", "the HUD reports the guard state");
+		var raised = new CombatModel();
+		raised.TryRaiseGuard();
+		c.Check(raised.BlockStatus() == "GUARD UP", "the HUD shows the toggle guard as up");
 
 		var air = new CombatModel();
 		Swing(air, "launcher");
@@ -698,7 +811,7 @@ public static class ModelTests
 		c.Check(model.Focus == 0 && model.Stance == Stance.Guard, "reset restores Focus and stance");
 		c.Check(!model.IsBusy() && !model.HasPendingHit(), "reset clears the committed action");
 		c.Check(model.EnemyPhase == "" && model.EnemyKind == -1, "reset clears the dummy attack");
-		c.Check(model.BlockRatio() == 0f && model.BlockReleased, "reset clears the guard state");
+		c.Check(!model.Blocking && !model.IsJumping(), "reset clears the guard and jump state");
 		c.Check(!model.Grabbed && !model.KnockedDown && model.TargetControlKind == "",
 			"reset clears crowd-control and target control");
 		var allClear = true;

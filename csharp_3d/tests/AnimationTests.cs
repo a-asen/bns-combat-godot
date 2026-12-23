@@ -130,6 +130,33 @@ public static class AnimationTests
 		c.Check(main.PlayerRig.Rig.Rotation.X > -0.12f, "the player rises back out of the grounded pose");
 		c.Check(Mathf.Abs(main.PlayerRig.Rig.Position.Y) < 0.06f, "the rise clears the vertical offset");
 
+		// --- jump presentation ----------------------------------------------
+		main.Model.Reset();
+		main.PlayerPos = new Vector3(-3.2f, 0f, 0f);
+		main.DummyPos = new Vector3(0.2f, 0f, 0f);
+		c.Check(main.Model.TryJump().Ok, "the scene can start a jump");
+		var jumpPeak = 0f;
+		for (var i = 0; i < 120; i++)
+		{
+			if (i > 0 && !main.Model.IsJumping())
+			{
+				break;
+			}
+
+			main._Process(1.0f / 60f);
+			jumpPeak = Mathf.Max(jumpPeak, main.PlayerRig.Rig.Position.Y);
+		}
+
+		c.Check(jumpPeak > 0.3f, "the jump lifts the player rig into the air");
+		c.Check(!main.Model.IsJumping(), "the jump finishes");
+		c.Check(main.Fx.AnyRingVisible, "the landing spawns a dust ring");
+		for (var i = 0; i < 40; i++)
+		{
+			main._Process(1.0f / 60f);
+		}
+
+		c.Check(main.PlayerRig.Rig.Position.Y < 0.05f, "the rig lands back on the ground");
+
 		// --- grabbed pose and tether ---------------------------------------
 		main.Model.Reset();
 		main.PlayerPos = new Vector3(-1.6f, 0f, 0f);

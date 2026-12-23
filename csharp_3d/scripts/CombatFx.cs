@@ -31,12 +31,18 @@ public partial class CombatFx : Node3D
 	private Vector3 _thrustFrom;
 	private Vector3 _thrustDirection = Vector3.Forward;
 
+	private MeshInstance3D _deflect;
+	private StandardMaterial3D _deflectMaterial;
+	private float _deflectLife;
+	private float _deflectDuration;
+
 	private Node3D _tetherRoot;
 	private MeshInstance3D _tetherBeam;
 	private StandardMaterial3D _tetherMaterial;
 
 	public bool SlashVisible => _slash != null && _slash.Visible;
 	public bool ThrustVisible => _thrust != null && _thrust.Visible;
+	public bool DeflectVisible => _deflect != null && _deflect.Visible;
 	public bool TetherVisible => _tetherRoot != null && _tetherRoot.Visible;
 	public bool AnyRingVisible
 	{
@@ -62,6 +68,12 @@ public partial class CombatFx : Node3D
 		_slash.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
 		_slash.Visible = false;
 		AddChild(_slash);
+
+		_deflectMaterial = Visuals.MakeMaterial(new Color(0.5f, 0.95f, 1f, 0f), unshaded: true, transparent: true);
+		_deflect = Visuals.MakeMesh("DeflectArc", Visuals.BuildArcRibbon(0.55f, 1.25f, 55f), _deflectMaterial, Vector3.Zero);
+		_deflect.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		_deflect.Visible = false;
+		AddChild(_deflect);
 
 		_thrustMaterial = Visuals.MakeMaterial(new Color(0.45f, 0.95f, 1f, 0f), unshaded: true, transparent: true);
 		_thrust = Visuals.MakeMesh("ThrustLine", Visuals.Box(0.14f, 0.14f, 1f), _thrustMaterial, Vector3.Zero);
@@ -112,6 +124,12 @@ public partial class CombatFx : Node3D
 
 		_slashLife = 0f;
 		_thrustLife = 0f;
+		_deflectLife = 0f;
+		if (_deflect != null)
+		{
+			_deflect.Visible = false;
+		}
+
 		if (_slash != null)
 		{
 			_slash.Visible = false;
@@ -172,6 +190,22 @@ public partial class CombatFx : Node3D
 		_thrust.Visible = true;
 		_thrustMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.65f);
 		UpdateThrustTransform(0.35f);
+	}
+
+	/// <summary>
+	/// Block deflection: a curved spark arc across the incoming direction, drawn
+	/// at chest height and centred on the attacker. Presentation only.
+	/// </summary>
+	public void SpawnDeflect(Vector3 at, Vector3 incomingDirection, Color color, float duration)
+	{
+		_deflectLife = Mathf.Max(0.05f, duration);
+		_deflectDuration = _deflectLife;
+		_deflect.Position = new Vector3(at.X, at.Y + 1.05f, at.Z);
+		var yaw = CombatArena.YawTowards(Vector3.Zero, incomingDirection);
+		_deflect.Rotation = new Vector3(0.12f, yaw, -0.9f);
+		_deflect.Scale = new Vector3(0.9f, 1f, 0.9f);
+		_deflect.Visible = true;
+		_deflectMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.85f);
 	}
 
 	/// <summary>Continuous beam between two points while a grab holds.</summary>
@@ -237,6 +271,24 @@ public partial class CombatFx : Node3D
 				_slash.Rotation = new Vector3(0.18f, _slash.Rotation.Y + (dt * 5.5f), -0.5f);
 				var color = _slashMaterial.AlbedoColor;
 				_slashMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.55f * (1f - eased));
+			}
+		}
+
+		if (_deflectLife > 0f)
+		{
+			_deflectLife -= dt;
+			if (_deflectLife <= 0f)
+			{
+				_deflect.Visible = false;
+			}
+			else
+			{
+				var progress = 1f - (_deflectLife / _deflectDuration);
+				var eased = Animation.Smooth(progress);
+				var scale = Mathf.Lerp(0.9f, 1.35f, eased);
+				_deflect.Scale = new Vector3(scale, 1f, scale);
+				var color = _deflectMaterial.AlbedoColor;
+				_deflectMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.85f * (1f - eased));
 			}
 		}
 

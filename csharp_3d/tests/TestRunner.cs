@@ -14,6 +14,7 @@ public partial class TestRunner : Node
 		var checker = new Checker();
 		ModelTests.Run(checker);
 		ArenaTests.Run(checker);
+		ControlBufferTests.Run(checker);
 		SceneTests.Run(checker, this);
 		GD.Print($"{checker.Checks} checks, {checker.Failures} failures");
 		GetTree().Quit(checker.Failures == 0 ? 0 : 1);

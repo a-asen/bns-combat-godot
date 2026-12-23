@@ -14,6 +14,7 @@ public partial class Main : Node3D
 	public const float DashSpeed = 13.5f;
 	public const float MouseSensitivity = 0.0032f;
 	public const float AirborneLift = 1.45f;
+	public const float JumpLift = 0.95f;
 
 	public CombatModel Model { get; } = new();
 	public FighterRig PlayerRig { get; private set; }
@@ -49,7 +50,10 @@ public partial class Main : Node3D
 	private int _attackIndex;
 	private float _dummyFlash;
 	private float _playerFlash;
-	private float _blockFlash;
+	private float _shieldFlash;
+	private readonly ControlBuffer _buffer = new();
+	private float _jumpLift;
+	private bool _wasJumping;
 	private string _swingArcAction = "";
 	private string _telegraphCacheKey = "";
 	private string _lastEnemyPhase = "";
@@ -135,7 +139,6 @@ public partial class Main : Node3D
 
 		_dummyFlash = Mathf.Max(0f, _dummyFlash - dt);
 		_playerFlash = Mathf.Max(0f, _playerFlash - dt);
-		_blockFlash = Mathf.Max(0f, _blockFlash - dt);
 
 		if (Model.PlayerHp > 0 && Model.DummyHp > 0)
 		{
@@ -144,7 +147,7 @@ public partial class Main : Node3D
 		}
 		else
 		{
-			Model.SetBlocking(false);
+			_buffer.Reset();
 		}
 
 		UpdatePresentation(dt);
@@ -186,26 +189,29 @@ public partial class Main : Node3D
 			}
 		}
 
-		Model.SetBlocking(Input.IsActionPressed("secondary"));
+		// RMB raise: toggle guard in Guard, Focus burst in Flow. Releasing RMB is a
+		// no-op by design; only another combat action lowers the guard.
+		if (Input.IsActionJustPressed("secondary"))
+		{
+			if (Model.Stance == Stance.Guard)
+			{
+				Model.TryRaiseGuard();
+			}
+			else
+			{
+				_buffer.CancelPending();
+				ShowResult(Model.TrySpender(facing));
+			}
+		}
 
 		if (Input.IsActionJustPressed("switch_stance"))
 		{
-			ShowResult(Model.SwitchStance());
-		}
-
-		if (Input.IsActionJustPressed("dodge"))
-		{
-			var result = Model.TryDodge();
-			if (result.Ok)
-			{
-				_dodgeDir = direction != Vector3.Zero ? direction : facing;
-			}
-
-			ShowResult(result);
+			ApplyIntent(_buffer.PressQ());
 		}
 
 		if (Input.IsActionJustPressed("dash"))
 		{
+			_buffer.CancelPending();
 			var result = Model.TryDash();
 			if (result.Ok)
 			{
@@ -215,30 +221,70 @@ public partial class Main : Node3D
 			ShowResult(result);
 		}
 
-		if (Input.IsActionJustPressed("primary"))
+		if (Input.IsActionJustPressed("jump"))
 		{
-			ShowResult(Model.TryBasicAttack(facing));
+			_buffer.CancelPending();
+			ShowResult(Model.TryJump());
 		}
 
-		if (Input.IsActionJustPressed("secondary") && Model.Stance == Stance.Flow)
+		ApplyIntent(_buffer.Tick(dt));
+
+		if (Input.IsActionJustPressed("primary"))
 		{
-			ShowResult(Model.TrySpender(facing));
+			_buffer.CancelPending();
+			ShowResult(Model.TryBasicAttack(facing));
 		}
 
 		if (Input.IsActionJustPressed("grab"))
 		{
+			_buffer.CancelPending();
 			ShowResult(Model.TryGrab(facing));
 		}
 
 		if (Input.IsActionJustPressed("launcher"))
 		{
+			_buffer.CancelPending();
 			ShowResult(Model.TryLauncher(facing));
 		}
 
 		if (Input.IsActionJustPressed("context"))
 		{
-			ShowResult(Model.TryContext(facing));
+			ApplyIntent(_buffer.PressE(Model.IsContextUrgent()));
 		}
+	}
+
+	/// <summary>Maps a buffered control intent onto the model.</summary>
+	private void ApplyIntent(ControlIntent intent)
+	{
+		switch (intent)
+		{
+			case ControlIntent.StanceSwitch:
+				ShowResult(Model.SwitchStance());
+				break;
+			case ControlIntent.ContextAction:
+				ShowResult(Model.TryContext(FacingDirection()));
+				break;
+			case ControlIntent.DodgeLeft:
+				DodgeDirectional(-1f);
+				break;
+			case ControlIntent.DodgeRight:
+				DodgeDirectional(1f);
+				break;
+		}
+	}
+
+	/// <summary>Double-tap dodge: perpendicular to the current facing.</summary>
+	private void DodgeDirectional(float side)
+	{
+		_buffer.CancelPending();
+		var right = CombatArena.RightOf(FacingDirection());
+		var result = Model.TryDodge();
+		if (result.Ok)
+		{
+			_dodgeDir = (right * side).Normalized();
+		}
+
+		ShowResult(result);
 	}
 
 	// --- dummy AI -----------------------------------------------------------
@@ -313,7 +359,7 @@ public partial class Main : Node3D
 		{
 			AttackKind.Blockable => "Yellow tell: get in front and hold RMB in Guard.",
 			AttackKind.Counterable => "Cyan tell: press E during the riposte window.",
-			AttackKind.Unblockable => "Red tell: dodge with Space or step out of the cone.",
+			AttackKind.Unblockable => "Red tell: Space jump or step out of the cone.",
 			_ => "Purple tell: grabs ignore block. Dodge or step out.",
 		};
 		Model.BeginEnemyAttack(kind, PlayerPos - DummyPos);
@@ -400,6 +446,23 @@ public partial class Main : Node3D
 			Animation.PlayerDown(PlayerRig, _playerDownBlend);
 		}
 
+		// Jump: smooth rise/hang/land with a tuck, then a landing squash and dust.
+		var jumpProgress = Model.JumpProgress();
+		var jumpTarget = Model.IsJumping() ? JumpLift * Mathf.Sin(jumpProgress * Mathf.Pi) : 0f;
+		_jumpLift = Animation.Damp(_jumpLift, jumpTarget, Model.IsJumping() ? 16f : 20f, dt);
+		if (_jumpLift > 0.005f)
+		{
+			Animation.PlayerJump(PlayerRig, _jumpLift, Mathf.Sin(jumpProgress * Mathf.Pi));
+		}
+
+		if (_wasJumping && !Model.IsJumping())
+		{
+			Fx.SpawnRing(PlayerPos, new Color(0.85f, 0.88f, 0.95f), 1.4f, 0.4f);
+			_playerSquash = 0.45f;
+		}
+
+		_wasJumping = Model.IsJumping();
+
 		_playerSquash = Mathf.Max(0f, _playerSquash - (dt * 3.2f));
 		if (_playerSquash > 0.001f)
 		{
@@ -431,26 +494,29 @@ public partial class Main : Node3D
 		PlayerRig.AccentMaterial.AlbedoColor = accentColor;
 		PlayerRig.GroundShadow(PlayerRig.Rig.Position.Y);
 
-		var shieldVisible = Model.Blocking;
+		// Toggle guard: the shield stays up until another combat action lowers it.
+		// It is hidden while the player is on the ground or held, where a shield
+		// would not read, but the model keeps the guard state through CC.
+		var shieldVisible = Model.Blocking && !Model.KnockedDown && !Model.Grabbed;
 		_blockShield.Visible = shieldVisible;
 		_blockFan.Visible = shieldVisible;
+		_shieldFlash = Mathf.Max(0f, _shieldFlash - dt);
 		if (shieldVisible)
 		{
-			var ratio = Model.BlockRatio();
-			_blockShield.Scale = new Vector3(0.65f + (0.35f * ratio), 1f, 1f);
-			_shieldMaterial.AlbedoColor = new Color(0.2f, 0.65f, 1f, 0.35f + (0.55f * ratio));
+			var shimmer = 0.5f + (0.5f * Mathf.Sin(_time * 4.2f));
+			var flash = Mathf.Clamp(_shieldFlash / 0.35f, 0f, 1f);
+			_blockShield.Scale = new Vector3(1f + (0.08f * shimmer) + (0.22f * flash), 1f, 1f);
+			_shieldMaterial.AlbedoColor = new Color(
+				0.2f + (0.6f * flash),
+				0.65f + (0.3f * flash),
+				1f,
+				0.55f + (0.15f * shimmer) + (0.3f * flash));
+			_blockFanMaterial.AlbedoColor = new Color(0.25f, 0.8f, 1f, 0.1f + (0.08f * shimmer) + (0.25f * flash));
 		}
 
-		// The arc lives at the player's feet in both of its uses (committed swing
-		// and the block-spent flash), so place it once before either branch.
+		// The arc lives at the player's feet for a committed swing.
 		_swingArc.Position = PlayerPos + new Vector3(0f, 0.02f, 0f);
-		if (_blockFlash > 0f)
-		{
-			_swingMaterial.AlbedoColor = new Color(1f, 0.45f, 0.4f, _blockFlash);
-			_swingArc.Visible = true;
-			_swingArc.Rotation = new Vector3(0f, facingYaw, 0f);
-		}
-		else if (Model.IsBusy())
+		if (Model.IsBusy())
 		{
 			if (_swingArcAction != Model.CommitAction)
 			{
@@ -683,7 +749,7 @@ public partial class Main : Node3D
 		AttackKind.Blockable => "YELLOW: block in front - cone is locked",
 		AttackKind.Counterable => "CYAN: press E in the riposte window",
 		AttackKind.Grab => "PURPLE GRAB: ignores block - dodge or step out",
-		_ => "RED: dodge with Space or step out",
+		_ => "RED: Space jump or step out",
 	};
 
 	/// <summary>Compact state line for headless probes and manual debugging.</summary>
@@ -691,7 +757,9 @@ public partial class Main : Node3D
 		$"hp={Model.PlayerHp}/{Model.DummyHp} focus={Model.Focus} stance={Model.StanceName()} " +
 		$"pos=({PlayerPos.X:0.00},{PlayerPos.Z:0.00}) dist={CombatArena.FlatLength(DummyPos - PlayerPos):0.00} " +
 		$"dummy={_dummyState} enemy={Model.EnemyPhase} commit={Model.CommitAction}:{Model.CommitPhase} block={Model.Blocking} " +
-		$"lift={_dummyLift:0.00} down={_playerDownBlend:0.00} counter={Model.CounterWindowLeft:0.00} " +
+		$"lift={_dummyLift:0.00} down={_playerDownBlend:0.00} guard={Model.Blocking} jump={Model.JumpTimeLeft:0.00} " +
+		$"counter={Model.CounterWindowLeft:0.00} dodge={Model.DodgeTimeLeft:0.00} tap={(_buffer.HasPending ? 1 : 0)} " +
+		$"e='{Model.ContextPromptText()}' " +
 		$"cd_basic={Model.CooldownLeft("basic_attack"):0.00} msg={Message}";
 
 	// --- messaging ----------------------------------------------------------
@@ -720,8 +788,7 @@ public partial class Main : Node3D
 				: "Whiff: nothing was inside the cone and range when the swing landed.",
 			"basic_hit" => $"Basic hit. Focus {Model.Focus}/{CombatModel.MaxFocus}.",
 			"spender_hit" => $"Focus burst hits for {result.Damage} damage.",
-			"blocked" => "Blocked. Guard dropped: release RMB before blocking again.",
-			"block_expired" => ExpireGuardMessage(),
+			"blocked" => "Blocked. Guard stays up.",
 			"riposte" => "Riposte lands! Press Q for Flow, then E within the window.",
 			"stance_combo_ready" => "Stance combo ready: press E to finish.",
 			"finisher" => result.StanceCombo
@@ -735,6 +802,7 @@ public partial class Main : Node3D
 			"escape" => "Escape successful.",
 			"auto_recover" => "Recovered from knockdown.",
 			"dodge" => "Dodge active: brief invulnerability.",
+			"jump" => "Jump. Airborne beats the red slam entirely.",
 			"dash" => "Dash burst. Shift moves you; it does not dodge.",
 			"grab" => "Grab! Press F again to throw the target.",
 			"throw" => $"Throw for {result.Damage} damage. Target knocked down.",
@@ -764,9 +832,12 @@ public partial class Main : Node3D
 		switch (eventName)
 		{
 			case "blocked":
-				Fx.SpawnRing(PlayerPos, new Color(0.35f, 0.85f, 1f), 1.15f, 0.32f);
-				_playerSquash = 0.3f;
-				_blockFlash = Mathf.Max(_blockFlash, 0.15f);
+				// Presentation only: a shield flash plus a deflection arc aimed at
+				// the attacker. The guard stays up (toggle block).
+				_shieldFlash = 0.35f;
+				Fx.SpawnDeflect(PlayerPos, DummyPos - PlayerPos, new Color(0.45f, 0.9f, 1f), 0.35f);
+				Fx.SpawnRing(PlayerPos, new Color(0.35f, 0.85f, 1f), 1.1f, 0.3f);
+				_playerSquash = 0.25f;
 				break;
 			case "knockdown":
 				Fx.SpawnRing(PlayerPos, new Color(1f, 0.32f, 0.26f), 2.2f, 0.5f);
@@ -788,12 +859,6 @@ public partial class Main : Node3D
 				_dummySquash = 0.4f;
 				break;
 		}
-	}
-
-	private string ExpireGuardMessage()
-	{
-		_blockFlash = 0.5f;
-		return "Block duration spent. Release RMB and wait for the cooldown.";
 	}
 
 	private string FailureMessage(CombatResult result)
@@ -837,7 +902,10 @@ public partial class Main : Node3D
 		_attackIndex = 0;
 		_dummyFlash = 0f;
 		_playerFlash = 0f;
-		_blockFlash = 0f;
+		_shieldFlash = 0f;
+		_buffer.Reset();
+		_jumpLift = 0f;
+		_wasJumping = false;
 		_swingArcAction = "";
 		_telegraphCacheKey = "";
 		_lastEnemyPhase = "";
@@ -854,6 +922,9 @@ public partial class Main : Node3D
 		_enemyStagger = 0f;
 		_enemyStaggerSpin = 0f;
 		_cameraShake = 0f;
+		_buffer.Reset();
+		_jumpLift = 0f;
+		_wasJumping = false;
 		Message = "Move close. The dummy cycles yellow, cyan, red, then purple grab tells.";
 
 		if (PlayerRig != null)
@@ -877,6 +948,12 @@ public partial class Main : Node3D
 		{
 			_swingArc.Position = PlayerPos + new Vector3(0f, 0.02f, 0f);
 			_swingArc.Visible = false;
+		}
+
+		if (_blockShield != null)
+		{
+			_blockShield.Visible = false;
+			_blockFan.Visible = false;
 		}
 
 		if (_telegraph != null)
@@ -1061,7 +1138,7 @@ public partial class Main : Node3D
 		AddKey("move_right", Key.D);
 		AddKey("move_right", Key.Right);
 		AddKey("soft_lock", Key.Tab);
-		AddKey("dodge", Key.Space);
+		AddKey("jump", Key.Space);
 		AddKey("dash", Key.Shift);
 		AddKey("switch_stance", Key.Q);
 		AddKey("context", Key.E);

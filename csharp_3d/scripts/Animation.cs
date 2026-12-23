@@ -224,6 +224,15 @@ public static class Animation
 		rig.Rig.Rotation = new Vector3(0f, spinTurns * Mathf.Tau, tilt);
 	}
 
+	/// <summary>Jump pose: rig lift, tucked torso and pulled-up legs.</summary>
+	public static void PlayerJump(FighterRig rig, float lift, float tuck)
+	{
+		rig.Rig.Position = new Vector3(0f, lift, 0f);
+		rig.BodyPivot.Rotation = new Vector3(0.35f * tuck, 0f, 0f);
+		rig.LegLeft.Rotation = new Vector3(0.55f * tuck, 0f, 0f);
+		rig.LegRight.Rotation = new Vector3(0.55f * tuck, 0f, 0f);
+	}
+
 	/// <summary>Squash/stretch after an impact, decaying back to 1.</summary>
 	public static Vector3 Squash(float amount)
 	{

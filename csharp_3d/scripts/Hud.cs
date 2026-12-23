@@ -13,6 +13,9 @@ public partial class Hud : Control
 	private static readonly Color Hint = new(1.0f, 0.85f, 0.4f);
 	private static readonly Color ReadyColor = new(0.55f, 0.62f, 0.72f);
 	private static readonly Color Cooling = new(1.0f, 0.82f, 0.38f);
+	private static readonly Color GuardColor = new(0.35f, 0.85f, 1f);
+	private static readonly Color ContextColor = new(1f, 0.92f, 0.45f);
+	private static readonly Color IdleColor = new(0.6f, 0.66f, 0.76f);
 
 	public override void _Ready()
 	{
@@ -39,12 +42,20 @@ public partial class Hud : Control
 			new Color(0.25f, 0.32f, 0.42f, 0.9f), false, 1f);
 
 		DrawString(font, new Vector2(18f, 34f),
-			$"HP {Model.PlayerHp}/{CombatModel.MaxPlayerHp}   Focus {Model.Focus}/{CombatModel.MaxFocus}   Stance: {Model.StanceName()}   {Model.BlockStatus()}",
+			$"HP {Model.PlayerHp}/{CombatModel.MaxPlayerHp}   Focus {Model.Focus}/{CombatModel.MaxFocus}   Stance: {Model.StanceName()}",
 			HorizontalAlignment.Left, -1, 20, Ink);
 		DrawString(font, new Vector2(panelLeft + 8f, 34f),
 			$"Dummy HP {Model.DummyHp}/{CombatModel.MaxDummyHp}",
 			HorizontalAlignment.Left, -1, 18, new Color(1f, 0.75f, 0.65f));
 		DrawString(font, new Vector2(18f, 62f), Model.GetContextHint(), HorizontalAlignment.Left, -1, 17, Hint);
+
+		// Toggle guard badge: no meter, no cooldown, just state.
+		var guardRect = new Rect2(18f, 74f, 118f, 24f);
+		DrawRect(guardRect, Model.Blocking ? new Color(0.12f, 0.3f, 0.42f, 0.9f) : new Color(0.1f, 0.12f, 0.16f, 0.85f));
+		DrawRect(guardRect, Model.Blocking ? GuardColor : new Color(0.3f, 0.36f, 0.45f), false, 1f);
+		DrawString(font, new Vector2(guardRect.Position.X + 8f, guardRect.Position.Y + 17f),
+			Model.Blocking ? "GUARD UP (toggle)" : "guard down", HorizontalAlignment.Left, -1, 13,
+			Model.Blocking ? GuardColor : Dim);
 
 		DrawString(font, new Vector2(panelLeft + 8f, panelTop + 18f), "COOLDOWNS",
 			HorizontalAlignment.Left, -1, 12, Dim);
@@ -61,17 +72,22 @@ public partial class Hud : Control
 				HorizontalAlignment.Right, 224f, 13, color);
 		}
 
-		var barWidth = 180f;
-		DrawRect(new Rect2(18f, size.Y - 96f, barWidth, 10f), new Color(0.16f, 0.18f, 0.22f));
-		DrawRect(new Rect2(18f, size.Y - 96f, barWidth * Model.BlockRatio(), 10f), new Color(0.3f, 0.85f, 1f));
-		DrawString(font, new Vector2(206f, size.Y - 86f), "guard meter", HorizontalAlignment.Left, -1, 12, Dim);
+		// Prominent contextual E prompt so the action is readable at a glance.
+		var prompt = Model.ContextPromptText();
+		var promptName = Model.ContextActionName();
+		var promptColor = promptName.Length == 0 ? IdleColor : ContextColor;
+		var promptRect = new Rect2((size.X * 0.5f) - 210f, size.Y - 150f, 420f, 40f);
+		DrawRect(promptRect, new Color(0.06f, 0.08f, 0.12f, 0.82f));
+		DrawRect(promptRect, promptName.Length == 0 ? new Color(0.3f, 0.36f, 0.45f) : ContextColor, false, 1f);
+		DrawString(font, new Vector2(promptRect.Position.X + 10f, promptRect.Position.Y + 27f), prompt,
+			HorizontalAlignment.Center, 400f, 20, promptColor);
 
 		DrawString(font, new Vector2(18f, size.Y - 62f), Message, HorizontalAlignment.Left, -1, 16, Ink);
 		DrawString(font, new Vector2(18f, size.Y - 34f),
-			"WASD move | Mouse camera aim | Tab soft lock | LMB attack | RMB block in Guard / Focus burst in Flow",
+			"WASD move | Mouse camera aim | Tab soft lock | LMB attack | RMB raise/toggle guard in Guard / Focus burst in Flow",
 			HorizontalAlignment.Left, -1, 13, Dim);
 		DrawString(font, new Vector2(18f, size.Y - 14f),
-			"Q stance | Space dodge | Shift dash | F grab / throw | C launcher / aerial | E context | R reset | Esc quit",
+			"Q stance (tap) / dodge-left (double tap) | E context (tap) / dodge-right (double tap) | Space jump | Shift dash | F grab / throw | C launcher / aerial | R reset | Esc quit",
 			HorizontalAlignment.Left, -1, 13, Dim);
 	}
 }

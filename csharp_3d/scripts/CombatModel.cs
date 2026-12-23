@@ -61,6 +61,7 @@ public sealed class CombatResult
 	public bool StanceCombo;
 	public bool DummyDefeated;
 	public bool TargetKnockdown;
+	public bool Blocked;
 
 	public override string ToString() =>
 		$"{Event} ok={Ok} action={Action} dmg={Damage} remaining={Remaining:0.00}";
@@ -83,14 +84,10 @@ public sealed class CombatModel
 	public const float KnockdownEscapeDelay = 0.35f;
 	public const float KnockdownDuration = 2.0f;
 	public const float BlockFacingDot = 0.5f; // 120 degree frontal cone
-	public const float BlockMaxDuration = 2.0f;
-
-	// Central guard-drop tuning. Every way of losing the guard shares one
-	// re-block lockout that is at least as long as the block itself.
-	public const float BlockReblockRelease = 2.0f;
-	public const float BlockReblockCancel = 2.2f;
-	public const float BlockReblockHit = 2.4f;
-	public const float BlockReblockExpire = 2.6f;
+	// Guard is a persistent toggle: it never times out and has no cooldown. Only
+	// another combat action lowers it (see the LowerGuard call sites).
+	public const float JumpDuration = 0.55f;
+	public const float DoubleTapWindow = 0.30f;
 
 	public const float DodgeDuration = 0.35f;
 	public const float DashDuration = 0.18f;
@@ -147,17 +144,14 @@ public sealed class CombatModel
 		{
 			["basic_attack"] = 0.55f,
 			["spender"] = 1.2f,
-			["block_release"] = BlockReblockRelease,
-			["block_cancel"] = BlockReblockCancel,
-			["block_hit"] = BlockReblockHit,
-			["block_expire"] = BlockReblockExpire,
 			["stance_switch"] = 0.4f,
 			["dodge"] = 0.9f,
 			["dash"] = 1.2f,
+			["jump"] = 1.4f,
 			["riposte"] = 1.0f,
 			["finisher"] = 1.5f,
-			["knockdown_escape"] = 2.0f,
-			["grab_escape"] = 2.0f,
+			["knockdown_escape"] = 4.0f,
+			["grab_escape"] = 4.0f,
 			["grab"] = 2.5f,
 			["throw"] = 2.0f,
 			["launcher"] = 3.0f,
@@ -169,13 +163,10 @@ public sealed class CombatModel
 		{
 			["basic_attack"] = "LMB attack",
 			["spender"] = "RMB Focus burst",
-			["block_release"] = "Block release",
-			["block_cancel"] = "Block cancel",
-			["block_hit"] = "Block impact",
-			["block_expire"] = "Block duration",
 			["stance_switch"] = "Q stance",
-			["dodge"] = "Space dodge",
+			["dodge"] = "Dodge (double tap)",
 			["dash"] = "Shift dash",
+			["jump"] = "Space jump",
 			["riposte"] = "E riposte",
 			["finisher"] = "E finisher",
 			["knockdown_escape"] = "E KD escape",
@@ -189,13 +180,10 @@ public sealed class CombatModel
 	/// <summary>Stable HUD order for the cooldown panel.</summary>
 	public static readonly string[] ActionOrder =
 	{
-		"basic_attack", "spender", "block_release", "block_cancel", "block_hit", "block_expire",
-		"stance_switch", "dodge", "dash", "riposte", "finisher",
-		"knockdown_escape", "grab_escape", "grab", "throw", "launcher", "aerial",
+		"basic_attack", "spender", "stance_switch", "dodge", "dash", "jump",
+		"riposte", "finisher", "knockdown_escape", "grab_escape",
+		"grab", "throw", "launcher", "aerial",
 	};
-
-	private static readonly string[] GuardCooldowns =
-		{ "block_release", "block_cancel", "block_hit", "block_expire" };
 
 	public Stance Stance = Stance.Guard;
 	public int Focus;
@@ -203,11 +191,10 @@ public sealed class CombatModel
 	public int DummyHp = MaxDummyHp;
 
 	public bool Blocking;
-	public bool BlockReleased = true;
-	public float BlockTimeLeft;
 
 	public float DodgeTimeLeft;
 	public float DashTimeLeft;
+	public float JumpTimeLeft;
 	public float CounterWindowLeft;
 	public float ComboWindowLeft;
 
@@ -356,8 +343,6 @@ public sealed class CombatModel
 		return duration <= 0f ? 0f : Mathf.Clamp(1f - (CommitTimeLeft / duration), 0f, 1f);
 	}
 
-	public float BlockRatio() => Blocking ? Mathf.Clamp(BlockTimeLeft / BlockMaxDuration, 0f, 1f) : 0f;
-
 	public void ClearCooldowns()
 	{
 		Cooldowns.Clear();
@@ -374,10 +359,9 @@ public sealed class CombatModel
 		PlayerHp = MaxPlayerHp;
 		DummyHp = MaxDummyHp;
 		Blocking = false;
-		BlockReleased = true;
-		BlockTimeLeft = 0f;
 		DodgeTimeLeft = 0f;
 		DashTimeLeft = 0f;
+		JumpTimeLeft = 0f;
 		CounterWindowLeft = 0f;
 		ComboWindowLeft = 0f;
 		KnockedDown = false;
@@ -407,18 +391,9 @@ public sealed class CombatModel
 
 		DodgeTimeLeft = Mathf.Max(0f, DodgeTimeLeft - delta);
 		DashTimeLeft = Mathf.Max(0f, DashTimeLeft - delta);
+		JumpTimeLeft = Mathf.Max(0f, JumpTimeLeft - delta);
 		CounterWindowLeft = Mathf.Max(0f, CounterWindowLeft - delta);
 		ComboWindowLeft = Mathf.Max(0f, ComboWindowLeft - delta);
-
-		if (Blocking)
-		{
-			BlockTimeLeft = Mathf.Max(0f, BlockTimeLeft - delta);
-			if (BlockTimeLeft <= 0f)
-			{
-				DropGuard("block_expire", true);
-				Result(true, "block_expired");
-			}
-		}
 
 		if (GrabWindowLeft > 0f)
 		{
@@ -476,57 +451,44 @@ public sealed class CombatModel
 		TickEnemy(delta);
 	}
 
-	// --- block -------------------------------------------------------------
+	// --- persistent toggle guard -------------------------------------------
 
-	public bool SetBlocking(bool requested)
+	/// <summary>
+	/// RMB press. Raises the guard in Guard stance when able; pressing again while
+	/// raised is a no-op, and releasing RMB does nothing at all.
+	/// </summary>
+	public bool TryRaiseGuard()
 	{
-		if (!requested)
-		{
-			if (Blocking)
-			{
-				DropGuard("block_release", false);
-			}
-
-			BlockReleased = true;
-			return false;
-		}
-
-		if (Blocking)
-		{
-			return true;
-		}
-
-		if (!CanAct() || Stance != Stance.Guard || IsCommitted() || !BlockReleased)
+		if (Blocking || !CanAct() || Stance != Stance.Guard || IsCommitted())
 		{
 			return false;
-		}
-
-		foreach (var action in GuardCooldowns)
-		{
-			if (!IsActionReady(action))
-			{
-				return false;
-			}
 		}
 
 		Blocking = true;
-		BlockTimeLeft = BlockMaxDuration;
+		Result(true, "guard_raised");
 		return true;
 	}
 
-	/// <summary>The only path that lowers the guard.</summary>
-	private void DropGuard(string cooldownAction, bool requireRelease)
+	/// <summary>
+	/// The only way the guard comes down. Called by every combat-action input,
+	/// before its own gates, so a failed action still costs the guard.
+	/// </summary>
+	public void LowerGuard()
 	{
+		if (!Blocking)
+		{
+			return;
+		}
+
 		Blocking = false;
-		BlockTimeLeft = 0f;
-		BlockReleased = !requireRelease;
-		StartCooldown(cooldownAction);
+		Result(true, "guard_lowered");
 	}
 
 	// --- stance and windows -------------------------------------------------
 
 	public CombatResult SwitchStance()
 	{
+		LowerGuard();
 		var gate = ActionGate();
 		if (gate != null)
 		{
@@ -536,11 +498,6 @@ public sealed class CombatModel
 		if (!IsActionReady("stance_switch"))
 		{
 			return CooldownFailure("stance_switch");
-		}
-
-		if (Blocking)
-		{
-			DropGuard("block_cancel", true);
 		}
 
 		Stance = Stance == Stance.Guard ? Stance.Flow : Stance.Guard;
@@ -565,6 +522,7 @@ public sealed class CombatModel
 
 	public CombatResult TryDodge()
 	{
+		LowerGuard();
 		if (!CanAct())
 		{
 			return Result(false, "unavailable");
@@ -586,8 +544,32 @@ public sealed class CombatModel
 		return Result(true, "dodge");
 	}
 
+	public CombatResult TryJump()
+	{
+		LowerGuard();
+		if (!CanAct() || IsCommitted())
+		{
+			return Result(false, "unavailable");
+		}
+
+		if (!IsActionReady("jump"))
+		{
+			return CooldownFailure("jump");
+		}
+
+		JumpTimeLeft = JumpDuration;
+		StartCooldown("jump");
+		return Result(true, "jump");
+	}
+
+	public bool IsJumping() => JumpTimeLeft > 0f;
+
+	public float JumpProgress() =>
+		JumpTimeLeft <= 0f ? 0f : Mathf.Clamp(1f - (JumpTimeLeft / JumpDuration), 0f, 1f);
+
 	public CombatResult TryDash()
 	{
+		LowerGuard();
 		if (!CanAct() || IsDodging())
 		{
 			return Result(false, "unavailable");
@@ -613,6 +595,7 @@ public sealed class CombatModel
 	// and simply whiffs when the active window resolves with nothing in range.
 	public CombatResult TryBasicAttack(Vector3 forward)
 	{
+		LowerGuard();
 		var gate = ActionGate();
 		if (gate != null)
 		{
@@ -631,6 +614,7 @@ public sealed class CombatModel
 
 	public CombatResult TrySpender(Vector3 forward)
 	{
+		LowerGuard();
 		var gate = ActionGate();
 		if (gate != null)
 		{
@@ -661,6 +645,7 @@ public sealed class CombatModel
 	/// <summary>F is contextual: a fresh press grabs, a press inside the hold window throws.</summary>
 	public CombatResult TryGrab(Vector3 forward)
 	{
+		LowerGuard();
 		var gate = ActionGate();
 		if (gate != null)
 		{
@@ -697,6 +682,7 @@ public sealed class CombatModel
 	/// <summary>C is contextual: Guard launches, Flow finishes an already airborne target.</summary>
 	public CombatResult TryLauncher(Vector3 forward)
 	{
+		LowerGuard();
 		var gate = ActionGate();
 		if (gate != null)
 		{
@@ -737,6 +723,7 @@ public sealed class CombatModel
 
 	public CombatResult TryContext(Vector3 forward)
 	{
+		LowerGuard();
 		if (PlayerHp <= 0 || DummyHp <= 0)
 		{
 			return Result(false, "unavailable");
@@ -912,13 +899,23 @@ public sealed class CombatModel
 			return Result(true, "avoided");
 		}
 
+		// Airborne beats the red unblockable attack completely: no damage, no
+		// knockdown. Yellow, cyan and purple keep their normal rules.
+		if (kind == AttackKind.Unblockable && IsJumping())
+		{
+			return Result(true, "avoided");
+		}
+
 		switch (kind)
 		{
 			case AttackKind.Blockable:
 				if (Stance == Stance.Guard && Blocking && facing)
 				{
-					DropGuard("block_hit", true);
-					return Result(true, "blocked");
+					// Toggle guard: a blocked hit keeps the shield up and only
+					// asks the presentation for a deflection flash.
+					var blocked = Result(true, "blocked");
+					blocked.Blocked = true;
+					return blocked;
 				}
 
 				DamagePlayer(1);
@@ -1019,31 +1016,89 @@ public sealed class CombatModel
 		}
 
 		return Stance == Stance.Guard
-			? $"RMB block ({BlockMaxDuration:0}s) | C launcher {CooldownText("launcher")} | F grab needs Flow"
+			? $"RMB raises/lowers-free guard | C launcher {CooldownText("launcher")} | F grab needs Flow | Space jump {CooldownText("jump")}"
 			: $"LMB build Focus | RMB burst {CooldownText("spender")} | F grab {CooldownText("grab")} | C aerial after launcher";
 	}
 
-	public string BlockStatus()
+	public string BlockStatus() => Blocking ? "GUARD UP" : "guard down";
+
+	/// <summary>Name of the contextual E action right now ("" when none).</summary>
+	public string ContextActionName()
 	{
-		if (Blocking)
+		if (PlayerHp <= 0 || DummyHp <= 0)
 		{
-			return $"Block {BlockTimeLeft:0.0}s";
+			return "";
 		}
 
-		if (!BlockReleased)
+		if (Grabbed)
 		{
-			return "Block: release RMB";
+			return "ESCAPE GRAB";
 		}
 
-		foreach (var action in new[] { "block_expire", "block_hit", "block_cancel", "block_release" })
+		if (KnockedDown)
 		{
-			if (!IsActionReady(action))
-			{
-				return $"Block cd {CooldownLeft(action):0.0}s";
-			}
+			return "ESCAPE KNOCKDOWN";
 		}
 
-		return "Block ready";
+		if (IsCommitted())
+		{
+			return "";
+		}
+
+		if (CounterWindowLeft > 0f)
+		{
+			return "RIPOSTE";
+		}
+
+		return ComboWindowLeft > 0f ? "FINISHER" : "";
+	}
+
+	/// <summary>True when E must act immediately (riposte or a ready escape).</summary>
+	public bool IsContextUrgent()
+	{
+		switch (ContextActionName())
+		{
+			case "RIPOSTE":
+				return true;
+			case "ESCAPE GRAB":
+				return GrabbedElapsed >= GrabEscapeDelay;
+			case "ESCAPE KNOCKDOWN":
+				return KnockdownElapsed >= KnockdownEscapeDelay;
+			default:
+				return false;
+		}
+	}
+
+	/// <summary>Large HUD prompt for the contextual E action and its timing.</summary>
+	public string ContextPromptText()
+	{
+		switch (ContextActionName())
+		{
+			case "RIPOSTE":
+				return $"E  RIPOSTE · {CounterWindowLeft:0.0}s window";
+			case "FINISHER":
+				return $"E  FINISHER · {ComboWindowLeft:0.0}s window";
+			case "ESCAPE KNOCKDOWN":
+				if (!IsActionReady("knockdown_escape"))
+				{
+					return $"E  ESCAPE KNOCKDOWN · recharging {CooldownLeft("knockdown_escape"):0.0}s";
+				}
+
+				return KnockdownElapsed >= KnockdownEscapeDelay
+					? "E  ESCAPE KNOCKDOWN · ready"
+					: $"E  ESCAPE KNOCKDOWN · unlocks in {KnockdownEscapeDelay - KnockdownElapsed:0.0}s";
+			case "ESCAPE GRAB":
+				if (!IsActionReady("grab_escape"))
+				{
+					return $"E  ESCAPE GRAB · recharging {CooldownLeft("grab_escape"):0.0}s";
+				}
+
+				return GrabbedElapsed >= GrabEscapeDelay
+					? "E  ESCAPE GRAB · ready"
+					: $"E  ESCAPE GRAB · unlocks in {GrabEscapeDelay - GrabbedElapsed:0.0}s";
+			default:
+				return "E  no context action";
+		}
 	}
 
 	private string CooldownText(string action)
@@ -1059,11 +1114,6 @@ public sealed class CombatModel
 	private void BeginCommit(string action, Vector3 direction)
 	{
 		var table = Timing(action);
-		if (Blocking)
-		{
-			DropGuard("block_cancel", true);
-		}
-
 		CommitAction = action;
 		CommitPhase = PhaseStartup;
 		CommitTimeLeft = table.Startup;
@@ -1258,11 +1308,7 @@ public sealed class CombatModel
 		Grabbed = false;
 		GrabbedElapsed = 0f;
 		GrabbedTimeLeft = 0f;
-		if (Blocking)
-		{
-			DropGuard("block_cancel", true);
-		}
-
+		JumpTimeLeft = 0f;
 		DodgeTimeLeft = 0f;
 		DashTimeLeft = 0f;
 		CounterWindowLeft = 0f;
@@ -1291,11 +1337,7 @@ public sealed class CombatModel
 		KnockedDown = false;
 		KnockdownElapsed = 0f;
 		KnockdownTimeLeft = 0f;
-		if (Blocking)
-		{
-			DropGuard("block_cancel", true);
-		}
-
+		JumpTimeLeft = 0f;
 		DodgeTimeLeft = 0f;
 		DashTimeLeft = 0f;
 		CounterWindowLeft = 0f;

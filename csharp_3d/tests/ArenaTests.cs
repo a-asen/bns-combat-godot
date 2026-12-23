@@ -19,6 +19,12 @@ public static class ArenaTests
 		c.Check(Mathf.IsEqualApprox(forward.Dot(right), 0f), "forward and right stay perpendicular");
 		c.Check(CombatArena.ForwardFromYaw(Mathf.Pi / 2f).IsEqualApprox(new Vector3(-1f, 0f, 0f)),
 			"yaw 90 degrees faces -X");
+		c.Check(CombatArena.RightOf(new Vector3(0f, 0f, -1f)).IsEqualApprox(new Vector3(1f, 0f, 0f)),
+			"the right of -Z is +X (dodge-right direction)");
+		c.Check(CombatArena.RightOf(new Vector3(-1f, 0f, 0f)).IsEqualApprox(new Vector3(0f, 0f, -1f)),
+			"the right of -X is -Z");
+		c.Check(CombatArena.RightOf(Vector3.Zero).IsEqualApprox(Vector3.Right),
+			"a degenerate facing falls back to +X");
 
 		c.Check(CombatArena.DesiredDirection(new Vector2(0f, 0f), 0f) == Vector3.Zero,
 			"no input means no movement");
