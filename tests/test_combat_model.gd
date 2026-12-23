@@ -15,6 +15,7 @@ func _init() -> void:
 	_test_cooldown_registry()
 	_test_attack_cones()
 	_test_basic_attack_and_focus()
+	_test_free_swings_whiff()
 	_test_spender_requirements()
 	_test_whiffed_spender_costs_focus()
 	_test_failed_actions_are_free()
@@ -55,19 +56,20 @@ func _init() -> void:
 
 # --- helpers --------------------------------------------------------------
 
-# Start an action with the player facing right and the target at "offset".
-func _act(model, action: String, offset: Vector2 = NEAR) -> Dictionary:
+# Start an action facing right. Availability never depends on geometry, so no
+# target is passed: every allowed swing commits and may whiff at the active frame.
+func _act(model, action: String) -> Dictionary:
 	match action:
 		"basic":
-			return model.try_basic_attack(FORWARD, offset)
+			return model.try_basic_attack(FORWARD)
 		"spender":
-			return model.try_spender(FORWARD, offset)
+			return model.try_spender(FORWARD)
 		"grab":
-			return model.try_grab(FORWARD, offset)
+			return model.try_grab(FORWARD)
 		"launcher":
-			return model.try_launcher(FORWARD, offset)
+			return model.try_launcher(FORWARD)
 		"context":
-			return model.try_context(FORWARD, offset)
+			return model.try_context(FORWARD)
 	return {"ok": false, "event": "unknown_action"}
 
 # Advance to the active window and resolve the hit against "resolve_offset".
@@ -85,8 +87,8 @@ func _finish(model) -> void:
 			return
 		model.tick(0.01)
 
-func _swing(model, action: String, offset: Vector2 = NEAR, resolve_offset: Vector2 = NEAR) -> Dictionary:
-	var started := _act(model, action, offset)
+func _swing(model, action: String, resolve_offset: Vector2 = NEAR) -> Dictionary:
+	var started := _act(model, action)
 	if not started.get("ok", false):
 		return started
 	var hit := _advance_to_hit(model, resolve_offset)
@@ -142,10 +144,6 @@ func _test_attack_cones() -> void:
 
 func _test_basic_attack_and_focus() -> void:
 	var model = Model.new()
-	var miss: Dictionary = _act(model, "basic", FAR)
-	_check(not miss.ok and model.focus == 0, "out-of-range basic attack has no effect")
-	_check(model.dummy_hp == Model.MAX_DUMMY_HP, "missed basic attack deals no damage")
-	_check(model.cooldown_left("basic_attack") == 0.0, "missed basic attack consumes no cooldown")
 	var hit: Dictionary = _swing(model, "basic")
 	_check(hit.ok and hit.event == "basic_hit", "valid basic attack hits")
 	_check(model.focus == 1 and model.dummy_hp == Model.MAX_DUMMY_HP - 1, "basic attack builds Focus and deals damage")
@@ -156,6 +154,34 @@ func _test_basic_attack_and_focus() -> void:
 		model.tick(Model.COOLDOWN_DURATIONS["basic_attack"] + 0.01)
 		_swing(model, "basic")
 	_check(model.focus == Model.MAX_FOCUS, "Focus is capped")
+
+func _test_free_swings_whiff() -> void:
+	for offset in [FAR, BACK]:
+		var basic = Model.new()
+		var started: Dictionary = _act(basic, "basic")
+		_check(started.ok and started.event == "basic_attack_started", "a basic swing starts with nothing in front (%s)" % offset)
+		_check(basic.commit_phase == "startup" and basic.is_committed(), "the free basic swing runs its committed start-up")
+		_check(basic.cooldown_left("basic_attack") > 0.0, "the free basic swing pays its cooldown up front")
+		var miss: Dictionary = _advance_to_hit(basic, offset)
+		_check(miss.event == "attack_miss" and basic.dummy_hp == Model.MAX_DUMMY_HP, "the free basic swing whiffs for no damage (%s)" % offset)
+		_check(basic.focus == 0, "a whiffed basic swing builds no Focus (%s)" % offset)
+		_finish(basic)
+		_check(basic.cooldown_left("basic_attack") > 0.0, "the whiff keeps its spent cooldown (%s)" % offset)
+		var burst = Model.new()
+		_swing(burst, "basic")
+		burst.tick(Model.COOLDOWN_DURATIONS["basic_attack"] + 0.01)
+		_swing(burst, "basic")
+		burst.switch_stance()
+		var hp_before: int = burst.dummy_hp
+		_check(burst.focus == 2, "two hits bank Focus for a free burst (%s)" % offset)
+		var burst_start: Dictionary = _act(burst, "spender")
+		_check(burst_start.ok and burst_start.event == "spender_started" and burst.is_committed(), "the Focus burst starts with nothing in front (%s)" % offset)
+		_check(burst.focus == 0, "the free burst pays its 2 Focus at commit (%s)" % offset)
+		_check(burst.cooldown_left("spender") > 0.0, "the free burst pays its cooldown up front (%s)" % offset)
+		var burst_miss: Dictionary = _advance_to_hit(burst, offset)
+		_check(burst_miss.event == "attack_miss" and burst.dummy_hp == hp_before, "the free burst whiffs for no damage (%s)" % offset)
+		_finish(burst)
+		_check(burst.focus == 0 and burst.cooldown_left("spender") > 0.0, "the whiffed burst keeps its cost (%s)" % offset)
 
 func _test_spender_requirements() -> void:
 	var model = Model.new()
@@ -175,10 +201,6 @@ func _test_spender_requirements() -> void:
 
 func _test_failed_actions_are_free() -> void:
 	var model = Model.new()
-	_act(model, "basic", BACK)
-	_check(model.cooldown_left("basic_attack") == 0.0, "a target behind consumes no basic attack cooldown")
-	_act(model, "basic", SIDE)
-	_check(model.cooldown_left("basic_attack") == 0.0, "a target at the side consumes no basic attack cooldown")
 	_act(model, "spender")
 	_check(model.cooldown_left("spender") == 0.0, "wrong-stance spender consumes no cooldown")
 	model.switch_stance()
@@ -186,11 +208,10 @@ func _test_failed_actions_are_free() -> void:
 	_check(model.cooldown_left("spender") == 0.0, "failed Focus check consumes no spender cooldown")
 	_act(model, "launcher")
 	_check(model.cooldown_left("launcher") == 0.0 and model.cooldown_left("aerial") == 0.0, "launcher in the wrong stance consumes no cooldown")
-	_act(model, "grab", FAR)
-	_check(model.cooldown_left("grab") == 0.0, "out-of-range grab consumes no cooldown")
 	_act(model, "context")
 	_check(model.cooldown_left("riposte") == 0.0 and model.cooldown_left("finisher") == 0.0, "no-op context action consumes no cooldown")
 	_check(model.last_event == "no_context_action", "no-op context action reports why nothing happened")
+	_check(model.grab_window_left == 0.0 and model.focus == 0, "no invalid-state press starts an action or spends a resource")
 	_check(not model.is_busy(), "rejected actions never start a commitment")
 
 func _test_commitment_lockdown() -> void:
@@ -469,15 +490,21 @@ func _test_counter_and_stance_combo() -> void:
 	var no_context: Dictionary = _act(model, "context")
 	_check(not no_context.ok and no_context.event == "no_context_action", "context action reports when no window is active")
 	model.open_counter_window(0.5)
-	var distant_riposte: Dictionary = _act(model, "context", FAR)
-	_check(not distant_riposte.ok and distant_riposte.event == "out_of_range_or_facing", "riposte requires range and facing")
-	_check(model.counter_window_left > 0.0, "failed riposte keeps the counter window open")
+	var whiffed_riposte: Dictionary = _swing(model, "context", BACK)
+	_check(whiffed_riposte.event == "attack_miss", "a riposte with nothing behind the cue commits and whiffs")
+	_check(model.combo_window_left == 0.0 and model.focus == 0, "a whiffed riposte opens no combo window and builds no Focus")
+	_check(model.cooldown_left("riposte") > 0.0, "a whiffed riposte pays its cooldown")
+	model.tick(Model.COOLDOWN_DURATIONS["riposte"] + 0.01)
+	model.open_counter_window(0.5)
 	var riposte: Dictionary = _swing(model, "context")
 	_check(riposte.ok and riposte.event == "riposte", "context action ripostes during the counter window")
 	_check(model.combo_window_left > 0.0 and model.focus == 1, "riposte opens a combo window and builds Focus")
 	model.switch_stance()
-	var distant_finisher: Dictionary = _act(model, "context", BACK)
-	_check(not distant_finisher.ok and model.combo_window_left > 0.0, "failed finisher keeps the combo window open")
+	var whiffed_finisher: Dictionary = _swing(model, "context", BACK)
+	_check(whiffed_finisher.event == "attack_miss", "a finisher with nothing behind the cue commits and whiffs")
+	_check(model.combo_window_left > 0.0, "a whiffed finisher keeps the combo window open")
+	_check(model.dummy_hp == Model.MAX_DUMMY_HP, "a whiffed finisher deals no damage")
+	model.tick(Model.COOLDOWN_DURATIONS["finisher"] + 0.01)
 	var finisher: Dictionary = _swing(model, "context")
 	_check(finisher.ok and finisher.event == "finisher", "context action spends the combo window on a finisher")
 	_check(finisher.get("stance_combo", false) and finisher.get("damage", 0) == 3, "Flow finisher receives the stance-combo bonus")
@@ -555,9 +582,11 @@ func _test_grab_and_throw() -> void:
 	_check(not guard_grab.ok and guard_grab.event == "requires_flow", "grab requires Flow stance")
 	_check(model.cooldown_left("grab") == 0.0, "wrong-stance grab consumes no cooldown")
 	model.switch_stance()
-	var distant: Dictionary = _act(model, "grab", FAR)
-	_check(not distant.ok and distant.event == "out_of_range_or_facing", "grab requires range")
-	_check(model.cooldown_left("grab") == 0.0, "out-of-range grab consumes no cooldown")
+	var whiffed_grab: Dictionary = _swing(model, "grab", FAR)
+	_check(whiffed_grab.event == "attack_miss", "a grab with nothing in range still commits and whiffs")
+	_check(model.grab_window_left == 0.0 and model.target_control_left == 0.0, "a whiffed grab takes no control of the target")
+	_check(model.cooldown_left("grab") > 0.0, "a whiffed grab pays its cooldown")
+	model.tick(Model.COOLDOWN_DURATIONS["grab"] + 0.01)
 	var grab: Dictionary = _swing(model, "grab")
 	_check(grab.ok and grab.event == "grab", "Flow grab connects in range and facing")
 	_check(model.cooldown_left("grab") > 0.0, "successful grab starts its cooldown")
@@ -592,12 +621,26 @@ func _test_grab_release_and_target_control() -> void:
 	_swing(thrown, "grab")
 	thrown.tick(Model.TARGET_CONTROL_DURATION + 0.01)
 	_check(thrown.target_control_left == 0.0 and thrown.target_control_kind == "", "throw control window expires and frees the target")
+	var lapsed = Model.new()
+	lapsed.switch_stance()
+	_swing(lapsed, "grab")
+	lapsed.grab_window_left = 0.05
+	var late_throw: Dictionary = _act(lapsed, "grab")
+	_check(late_throw.ok and late_throw.event == "throw_started", "the throw starts while the hold is still live")
+	var throw_miss: Dictionary = _advance_to_hit(lapsed, NEAR)
+	_check(throw_miss.event == "attack_miss" and throw_miss.get("miss_reason", "") == "hold_lapsed" and lapsed.dummy_hp == Model.MAX_DUMMY_HP, "a hold that lapses before the active frame whiffs cleanly")
+	var no_hold = Model.new()
+	no_hold.switch_stance()
+	var free_grab: Dictionary = _act(no_hold, "grab")
+	_check(free_grab.event == "grab_started", "F without a hold starts a grab attempt, never a throw")
 
 func _test_launcher_and_aerial() -> void:
 	var model = Model.new()
-	var distant: Dictionary = _act(model, "launcher", FAR)
-	_check(not distant.ok and distant.event == "out_of_range_or_facing", "launcher requires range")
-	_check(model.cooldown_left("launcher") == 0.0, "failed launcher consumes no cooldown")
+	var whiffed_launch: Dictionary = _swing(model, "launcher", FAR)
+	_check(whiffed_launch.event == "attack_miss" and whiffed_launch.get("miss_reason", "") == "geometry", "a launcher with nothing in range still commits and whiffs")
+	_check(not model.target_airborne and model.aerial_window_left == 0.0, "a whiffed launcher does not put the target airborne")
+	_check(model.cooldown_left("launcher") > 0.0, "a whiffed launcher pays its cooldown")
+	model.tick(Model.COOLDOWN_DURATIONS["launcher"] + 0.01)
 	var launch: Dictionary = _swing(model, "launcher")
 	_check(launch.ok and launch.event == "launcher", "Guard launcher connects")
 	_check(model.target_airborne and model.aerial_window_left > 0.0 and model.target_control_kind == "airborne", "launcher puts the target airborne for a follow-up window")
@@ -613,6 +656,14 @@ func _test_launcher_and_aerial() -> void:
 	_check(model.cooldown_left("aerial") > 0.0, "aerial follow-up has its own cooldown")
 	var flow_launcher: Dictionary = _act(model, "launcher")
 	_check(not flow_launcher.ok and flow_launcher.event == "requires_guard", "launcher itself requires Guard stance")
+	var distant = Model.new()
+	_swing(distant, "launcher")
+	distant.switch_stance()
+	var distant_aerial: Dictionary = _swing(distant, "launcher", FAR)
+	_check(distant_aerial.event == "attack_miss", "an airborne target out of range still allows an aerial commit and whiff")
+	_check(distant.dummy_hp == Model.MAX_DUMMY_HP, "a whiffed aerial deals no damage")
+	_check(distant.target_airborne and distant.aerial_window_left > 0.0, "a whiffed aerial keeps the airborne window")
+	_check(distant.cooldown_left("aerial") > 0.0, "a whiffed aerial pays its cooldown")
 
 func _test_aerial_window_landing() -> void:
 	var model = Model.new()
@@ -648,7 +699,7 @@ func _test_grab_tell_and_escape() -> void:
 	grabbed_stance.switch_stance()
 	grabbed_stance.resolve_incoming(Model.AttackKind.GRAB, true, true)
 	_check(not grabbed_stance.try_dodge().ok and not grabbed_stance.try_dash().ok, "a grabbed player cannot dodge or dash")
-	var grab_back: Dictionary = grabbed_stance.try_grab(FORWARD, NEAR)
+	var grab_back: Dictionary = grabbed_stance.try_grab(FORWARD)
 	_check(not grab_back.ok and grab_back.event == "unavailable", "a grabbed Flow player cannot grab back")
 
 func _test_grab_auto_recovery_and_escape_cooldown() -> void:
@@ -766,7 +817,9 @@ func _test_enemy_direction_lock() -> void:
 func _test_context_hint_wording() -> void:
 	var hint_model = Model.new()
 	hint_model.open_counter_window(0.5)
-	_check(hint_model.get_context_hint().find("in front") != -1, "the riposte hint states the direction rule")
+	var riposte_hint: String = hint_model.get_context_hint()
+	_check(riposte_hint.find("whiff") != -1 and riposte_hint.find("in front") == -1, "the riposte hint offers the swing and warns it can whiff, without demanding a target")
+	_check(Model.new().get_context_hint().find("in front") == -1, "the default Guard hint does not demand a target to start a launcher or grab")
 	var holding = Model.new()
 	holding.switch_stance()
 	_swing(holding, "grab")
@@ -778,9 +831,10 @@ func _test_context_hint_wording() -> void:
 	var air = Model.new()
 	_swing(air, "launcher")
 	var guard_air_hint: String = air.get_context_hint()
-	_check(guard_air_hint.find("Q") != -1 and guard_air_hint.find("in range") != -1, "the Guard airborne hint asks for a stance switch and states the range requirement")
+	_check(guard_air_hint.find("Q") != -1 and guard_air_hint.find("in range") == -1, "the Guard airborne hint asks for a stance switch without demanding range")
 	air.switch_stance()
-	_check(air.get_context_hint().find("in range") != -1, "the Flow aerial hint states the range requirement")
+	var flow_air_hint: String = air.get_context_hint()
+	_check(flow_air_hint.find("whiff") != -1 and flow_air_hint.find("in range") == -1, "the Flow aerial hint warns about reach instead of requiring it")
 
 func _test_reset() -> void:
 	var model = Model.new()

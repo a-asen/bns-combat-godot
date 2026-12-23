@@ -85,7 +85,6 @@ func _handle_player_input(delta: float) -> void:
 		player_pos += input_vector * MOVE_SPEED * model.move_scale() * delta
 	player_pos.x = clampf(player_pos.x, ARENA.position.x + 24.0, ARENA.end.x - 24.0)
 	player_pos.y = clampf(player_pos.y, ARENA.position.y + 24.0, ARENA.end.y - 24.0)
-	var to_dummy := dummy_pos - player_pos
 	model.set_blocking(Input.is_action_pressed("secondary"))
 	if Input.is_action_just_pressed("switch_stance"):
 		_show_result(model.switch_stance())
@@ -100,15 +99,15 @@ func _handle_player_input(delta: float) -> void:
 			dash_dir = input_vector.normalized() if input_vector.length_squared() > 0.01 else facing
 		_show_result(dash_result)
 	if Input.is_action_just_pressed("primary"):
-		_show_result(model.try_basic_attack(facing, to_dummy))
+		_show_result(model.try_basic_attack(facing))
 	if Input.is_action_just_pressed("secondary") and model.stance == Model.Stance.FLOW:
-		_show_result(model.try_spender(facing, to_dummy))
+		_show_result(model.try_spender(facing))
 	if Input.is_action_just_pressed("grab"):
-		_show_result(model.try_grab(facing, to_dummy))
+		_show_result(model.try_grab(facing))
 	if Input.is_action_just_pressed("launcher"):
-		_show_result(model.try_launcher(facing, to_dummy))
+		_show_result(model.try_launcher(facing))
 	if Input.is_action_just_pressed("context"):
-		var context_result: Dictionary = model.try_context(facing, to_dummy)
+		var context_result: Dictionary = model.try_context(facing)
 		_show_result(context_result)
 		if context_result.ok and context_result.event == "riposte_started":
 			_interrupt_dummy()
@@ -149,7 +148,7 @@ func _begin_dummy_attack() -> void:
 		0:
 			message = "Yellow tell: get in front and hold RMB in Guard."
 		1:
-			message = "Cyan tell: press E in front during the riposte window."
+			message = "Cyan tell: press E during the riposte window."
 		2:
 			message = "Red tell: dodge with Space or step out of the cone."
 		3:
@@ -186,7 +185,10 @@ func _show_result(result: Dictionary) -> void:
 		"aerial_started":
 			message = "Aerial follow-up committed."
 		"attack_miss":
-			message = "Whiff: the target left the cone or the range before the hit landed."
+			if result.get("miss_reason", "") == "hold_lapsed":
+				message = "Whiff: the hold broke before the throw landed."
+			else:
+				message = "Whiff: nothing was inside the cone and range when the swing landed."
 		"basic_hit":
 			message = "Basic hit. Focus %d/%d." % [model.focus, Model.MAX_FOCUS]
 		"spender_hit":
@@ -254,8 +256,6 @@ func _failure_message(result: Dictionary) -> String:
 		var action: String = result.get("action", "")
 		return "Committed to %s - finish the motion first." % String(Model.COOLDOWN_LABELS.get(action, action))
 	match event:
-		"out_of_range_or_facing":
-			return "No action: the dummy must be in front and inside the cone. Hold Tab to soft-lock."
 		"not_enough_focus":
 			return "Focus burst needs 2 Focus. Use LMB basic attacks first."
 		"requires_flow":
@@ -435,10 +435,7 @@ func _draw_block_shield() -> void:
 func _draw_hud() -> void:
 	_text(Vector2(24, 36), "HP %d/%d   Focus %d/%d   Stance: %s   %s" % [model.player_hp, Model.MAX_PLAYER_HP, model.focus, Model.MAX_FOCUS, model.stance_name(), _block_status()], 22, Color.WHITE)
 	_text(Vector2(730, 36), "Dummy HP %d/%d" % [model.dummy_hp, Model.MAX_DUMMY_HP], 20, Color(1.0, 0.75, 0.65))
-	var context_hint: String = model.get_context_hint()
-	if model.counter_window_left > 0.0 and not Model.hits_target("riposte", facing, dummy_pos - player_pos):
-		context_hint = "Get in front and in range to riposte"
-	_text(Vector2(24, 72), context_hint, 18, Color(1.0, 0.85, 0.4))
+	_text(Vector2(24, 72), model.get_context_hint(), 18, Color(1.0, 0.85, 0.4))
 	_text(Vector2(24, 620), message, 17, Color(0.85, 0.9, 1.0))
 	_text(Vector2(24, 650), "WASD move | Mouse aim | Tab soft lock | LMB attack | RMB block in Guard / Focus burst in Flow", 14, Color(0.65, 0.72, 0.82))
 	_text(Vector2(24, 674), "Q stance | Space dodge | Shift dash | F grab / throw | C launcher / aerial | E context | R reset | Esc quit", 14, Color(0.65, 0.72, 0.82))
@@ -499,7 +496,7 @@ func _attack_label() -> String:
 		Model.AttackKind.BLOCKABLE:
 			return "YELLOW: block in front - this cone is fixed now"
 		Model.AttackKind.COUNTERABLE:
-			return "CYAN: press E in front in the riposte window"
+			return "CYAN: press E in the riposte window"
 		Model.AttackKind.GRAB:
 			return "PURPLE GRAB: dodge or step out"
 		_:

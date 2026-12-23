@@ -316,8 +316,12 @@ func resolve_attack(to_target: Vector2) -> Dictionary:
 		return _result(false, "no_pending_hit")
 	hit_pending = false
 	var action := commit_action
+	# The throw is the one follow-up that needs a live hold; if it lapsed during
+	# start-up the motion still finishes and whiffs cleanly.
+	if action == "throw" and grab_window_left <= 0.0:
+		return _result(true, "attack_miss", {"action": action, "miss_reason": "hold_lapsed"})
 	if not hits_target(action, commit_direction, to_target):
-		return _result(true, "attack_miss", {"action": action})
+		return _result(true, "attack_miss", {"action": action, "miss_reason": "geometry"})
 	var result: Dictionary
 	match action:
 		"basic_attack":
@@ -451,19 +455,19 @@ func try_dash() -> Dictionary:
 	_start_cooldown("dash")
 	return _result(true, "dash")
 
-func try_basic_attack(forward: Vector2, to_target: Vector2) -> Dictionary:
+# Availability never depends on having a target: any allowed swing commits and
+# simply whiffs when the active window resolves with nothing in range and cone.
+func try_basic_attack(forward: Vector2) -> Dictionary:
 	var gate := _action_gate()
 	if not gate.is_empty():
 		return gate
 	if not is_action_ready("basic_attack"):
 		return _cooldown_failure("basic_attack")
-	if not hits_target("basic_attack", forward, to_target):
-		return _result(false, "out_of_range_or_facing", {"action": "basic_attack"})
 	_begin_commit("basic_attack", forward)
 	_start_cooldown("basic_attack")
 	return _result(true, "basic_attack_started", {"action": "basic_attack"})
 
-func try_spender(forward: Vector2, to_target: Vector2) -> Dictionary:
+func try_spender(forward: Vector2) -> Dictionary:
 	var gate := _action_gate()
 	if not gate.is_empty():
 		return gate
@@ -473,15 +477,13 @@ func try_spender(forward: Vector2, to_target: Vector2) -> Dictionary:
 		return _result(false, "requires_flow")
 	if focus < 2:
 		return _result(false, "not_enough_focus")
-	if not hits_target("spender", forward, to_target):
-		return _result(false, "out_of_range_or_facing", {"action": "spender"})
 	focus -= 2
 	_begin_commit("spender", forward)
 	_start_cooldown("spender")
 	return _result(true, "spender_started", {"action": "spender"})
 
 # F is contextual: a fresh press grabs, a press inside the hold window throws.
-func try_grab(forward: Vector2, to_target: Vector2) -> Dictionary:
+func try_grab(forward: Vector2) -> Dictionary:
 	var gate := _action_gate()
 	if not gate.is_empty():
 		return gate
@@ -495,14 +497,12 @@ func try_grab(forward: Vector2, to_target: Vector2) -> Dictionary:
 		return _result(true, "throw_started", {"action": "throw"})
 	if not is_action_ready("grab"):
 		return _cooldown_failure("grab")
-	if not hits_target("grab", forward, to_target):
-		return _result(false, "out_of_range_or_facing", {"action": "grab"})
 	_begin_commit("grab", forward)
 	_start_cooldown("grab")
 	return _result(true, "grab_started", {"action": "grab"})
 
 # C is contextual: Guard launches, Flow finishes an already airborne target.
-func try_launcher(forward: Vector2, to_target: Vector2) -> Dictionary:
+func try_launcher(forward: Vector2) -> Dictionary:
 	var gate := _action_gate()
 	if not gate.is_empty():
 		return gate
@@ -511,8 +511,6 @@ func try_launcher(forward: Vector2, to_target: Vector2) -> Dictionary:
 			return _result(false, "requires_flow")
 		if not is_action_ready("aerial"):
 			return _cooldown_failure("aerial")
-		if not hits_target("aerial", forward, to_target):
-			return _result(false, "out_of_range_or_facing", {"action": "aerial"})
 		_begin_commit("aerial", forward)
 		_start_cooldown("aerial")
 		return _result(true, "aerial_started", {"action": "aerial"})
@@ -520,13 +518,11 @@ func try_launcher(forward: Vector2, to_target: Vector2) -> Dictionary:
 		return _result(false, "requires_guard")
 	if not is_action_ready("launcher"):
 		return _cooldown_failure("launcher")
-	if not hits_target("launcher", forward, to_target):
-		return _result(false, "out_of_range_or_facing", {"action": "launcher"})
 	_begin_commit("launcher", forward)
 	_start_cooldown("launcher")
 	return _result(true, "launcher_started", {"action": "launcher"})
 
-func try_context(forward: Vector2 = Vector2.RIGHT, to_target: Vector2 = Vector2.RIGHT) -> Dictionary:
+func try_context(forward: Vector2 = Vector2.RIGHT) -> Dictionary:
 	if player_hp <= 0 or dummy_hp <= 0:
 		return _result(false, "unavailable")
 	if grabbed:
@@ -550,16 +546,12 @@ func try_context(forward: Vector2 = Vector2.RIGHT, to_target: Vector2 = Vector2.
 	if counter_window_left > 0.0:
 		if not is_action_ready("riposte"):
 			return _cooldown_failure("riposte")
-		if not hits_target("riposte", forward, to_target):
-			return _result(false, "out_of_range_or_facing", {"action": "riposte"})
 		_begin_commit("riposte", forward)
 		_start_cooldown("riposte")
 		return _result(true, "riposte_started", {"action": "riposte"})
 	if combo_window_left > 0.0:
 		if not is_action_ready("finisher"):
 			return _cooldown_failure("finisher")
-		if not hits_target("finisher", forward, to_target):
-			return _result(false, "out_of_range_or_facing", {"action": "finisher"})
 		_begin_commit("finisher", forward)
 		_start_cooldown("finisher")
 		return _result(true, "finisher_started", {"action": "finisher"})
@@ -629,17 +621,17 @@ func get_context_hint() -> String:
 		return "F: throw the grabbed target (%s, window %.1fs)" % [_cooldown_text("throw"), grab_window_left]
 	if target_airborne:
 		if stance == Stance.FLOW:
-			return "C in range: aerial follow-up %s (window %.1fs)" % [_cooldown_text("aerial"), aerial_window_left]
-		return "Q to Flow, then C in range: aerial follow-up (window %.1fs)" % aerial_window_left
+			return "C: aerial follow-up %s (window %.1fs, whiffs if out of reach)" % [_cooldown_text("aerial"), aerial_window_left]
+		return "Q to Flow, then C: aerial follow-up (window %.1fs)" % aerial_window_left
 	if counter_window_left > 0.0:
-		return "E in front: RIPOSTE now (%s)" % _cooldown_text("riposte")
+		return "E: RIPOSTE now (%s, whiffs if nothing is in reach)" % _cooldown_text("riposte")
 	if combo_window_left > 0.0:
 		if stance == Stance.FLOW:
-			return "E in front: stance-combo finisher (%s)" % _cooldown_text("finisher")
+			return "E: stance-combo finisher (%s)" % _cooldown_text("finisher")
 		return "E: finisher, or Q to Flow for a stronger combo"
 	if stance == Stance.GUARD:
-		return "RMB block (2s) | C launcher in front %s | F grab in front needs Flow" % _cooldown_text("launcher")
-	return "LMB build Focus in front | RMB burst %s | F grab %s | C aerial after launcher" % [_cooldown_text("spender"), _cooldown_text("grab")]
+		return "RMB block (2s) | C launcher %s | F grab needs Flow" % _cooldown_text("launcher")
+	return "LMB build Focus | RMB burst %s | F grab %s | C aerial after launcher" % [_cooldown_text("spender"), _cooldown_text("grab")]
 
 func _cooldown_text(action: String) -> String:
 	var left := cooldown_left(action)

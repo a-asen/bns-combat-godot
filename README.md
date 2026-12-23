@@ -47,7 +47,8 @@ Blocking is directional: the shield shows the covered 120-degree frontal cone. S
 
 Attack direction is data, not magic numbers. `ATTACK_TUNING` in `scripts/combat_model.gd` holds one range and one cone half-angle per action: basic 65 degrees at 96 units, spender 55 at 96, grab 50 at 112, throw 90 at 170, launcher 50 at 100, aerial 180 (direction-free) at 130, riposte 70 at 110, finisher 65 at 110, and the four enemy tells at 40-60 degrees and 118-145 units. The defensive block cone stays a separate rule (`BLOCK_FACING_DOT`, 120 degrees total).
 
-- A hit only lands when the target is inside both the range and the cone when the active window resolves, so side and back hits miss.
+- Attacking never needs an enemy in front of you. Basic attack, Focus burst, grab attempt, launcher, aerial follow-up, riposte, and finisher all start whenever their stance, resource, cooldown, crowd-control, and context-window rules allow it; the swing runs its start-up, active, and recovery and simply whiffs when the active frame finds nothing in the cone and range.
+- A hit only lands when the target is inside both the range and the cone when the active window resolves, so side and back hits miss even though the swing itself is always allowed.
 - The player's attack direction is committed at the start of the swing; turning the mouse afterwards does not re-aim a strike already in motion.
 - The dummy locks its attack direction when its telegraph appears. The cone, the facing line, and the strike all use that locked direction, so sidestepping or walking behind the dummy avoids the hit and the dummy never tracks you through the swing.
 
@@ -80,7 +81,7 @@ Player actions and enemy attacks run a start-up, active, and recovery window fro
 | Launcher / aerial | 0.12 / 0.08 | 0.12 / 0.10 | 0.22 / 0.20 | rooted / 20% |
 | Enemy tells | 0.9-1.1 | 0.12-0.14 | 0.9-1.0 | n/a |
 
-- Damage is no longer dealt on the key press: the action commits, and the hit resolves in its active window. A target that is no longer in the cone or range at that moment produces `attack_miss`, and the cooldown is already spent.
+- Damage is no longer dealt on the key press: the action commits, and the hit resolves in its active window. A target that is not in the cone and range at that moment produces `attack_miss`, and the cooldown (plus any Focus cost) is already spent, so a committed whiff is a real miss rather than a free press.
 - Start-up and the active window reject other input (`committed`), root or slow movement, and the hint line reports the lock. Recovery allows new actions (dodge can cancel it) and moves at 60% speed.
 - Dodge and dash keep their own directed movement and are never scaled by the commitment.
 - Gray-box animation is procedural: a wind-up line, a sweeping weapon arc sized by the action cone, a lunge ghost, a fading follow-through, a draining block meter with a raise pulse and a "BLOCK SPENT" flash, and shake/flash hit reactions.
@@ -89,11 +90,11 @@ Player actions and enemy attacks run a start-up, active, and recovery window fro
 
 Every combat action draws from one data-driven cooldown table in `scripts/combat_model.gd` (`COOLDOWN_DURATIONS`), and the HUD lists each action with the seconds it has left. The window is 1120x700: the arena occupies x 32-808 and the cooldown sidebar sits at x 928-1104, beyond the longest swing arc measured from the rightmost player position (784 + 130 = 914), so neither play nor the cooldown text is ever occluded. The sidebar is drawn last and outside the arena. Raw movement, mouse aim, soft lock, and the camera are never gated.
 
-- A successful action starts its cooldown. Failed range, cone, stance, resource, or crowd-control checks are free, and a failed combo attempt leaves its window open.
+- A successful start spends the cooldown, and a committed swing that whiffs keeps it. Only invalid states are free: wrong stance, not enough Focus, crowd control, an active cooldown, a closed context window, or a missing throw hold do not start the action at all. A failed combo attempt leaves its window open.
 - Crowd control wins over offence: while knocked down or grabbed, basic attack, Focus burst, grab, launcher, and stance switch all answer `unavailable`, and only the contextual escape (after its delay) and dodge are available as before.
-- Focus is paid when the Focus burst commits (`focus -= 2` in `try_spender`), not when the hit lands, so a whiffed burst keeps its cost and its cooldown. A failed stance, Focus, cone, or range pre-check still costs nothing.
+- Focus is paid when the Focus burst commits (`focus -= 2` in `try_spender`), not when the hit lands, so a whiffed burst keeps its cost and its cooldown. A rejected stance, Focus, crowd-control, or cooldown check still costs nothing.
 - Dodge and dash are separate tools: only dodge avoids attacks.
-- Grab (F, Flow) holds the dummy for a short window; a second F throws it for damage and a knockdown. Launcher (C, Guard) puts the dummy airborne and opens the aerial window; Q and then C finishes it for bonus damage and a knockdown. An expired window releases or lands the target cleanly, and target control interrupts the dummy's attack cycle.
+- Grab (F, Flow) is the one offensive action with a target-state prerequisite: a fresh press always commits a grab attempt, but the throw only exists while a hold is live, and a hold that lapses before the throw's active frame whiffs cleanly. Grab holds the dummy for a short window; a second F throws it for damage and a knockdown. Launcher (C, Guard) puts the dummy airborne and opens the aerial window; Q and then C finishes it for bonus damage and a knockdown. An expired window releases or lands the target cleanly, and target control interrupts the dummy's attack cycle.
 - The dummy cycles four tells: yellow blockable, cyan counterable, red unblockable, and a purple grab that ignores block and applies a grabbed state, escaped with E after a short delay or recovered automatically.
 
 Test sequence:
@@ -105,10 +106,10 @@ Test sequence:
 5. When the purple grab tell appears, dodge with Space or step out of its cone; if the grab lands, press E after the short delay to break free.
 6. In Flow stance, press F to grab the dummy and F again to throw it.
 7. In Guard stance, press C to launch the dummy, then Q and C for the aerial follow-up.
-8. Try hitting the dummy from behind: side and back swings miss because the direction was committed at the start. Get knocked down or grabbed and confirm offence is refused until you escape.
+8. Swing with the dummy behind you or out of range: the attack still starts and animates, then reports a whiff and spends its cooldown (and Focus, for the burst). Get knocked down or grabbed and confirm offence is refused until you escape.
 9. Switch to Flow and press RMB with 2 Focus to use the spender.
 
-Validated with Godot 4.8 stable. The combat model has 298 headless checks covering direction and cone rules for every action, committed directions, active-window resolution and boundary expiry, start-up/active/recovery lockdown and movement scaling, crowd-control action gating, timed block with expiry, guard-cancel and release/repress lockouts, the Focus cost of a whiffed burst, every cooldown, resources, stances, defense, dodge, dash, grab and throw, launcher and aerial combos, enemy direction locking, grabs and escapes, crowd-control recovery, and reset.
+Validated with Godot 4.8 stable. The combat model has 330 headless checks covering free swings with no target that commit and whiff, direction and cone rules for every action, committed directions, active-window resolution and boundary expiry, start-up/active/recovery lockdown and movement scaling, crowd-control action gating, timed block with expiry, guard-cancel and release/repress lockouts, the Focus cost of a whiffed burst, every cooldown, resources, stances, defense, dodge, dash, grab and throw, launcher and aerial combos, enemy direction locking, grabs and escapes, crowd-control recovery, and reset.
 
 ## Short version
 
