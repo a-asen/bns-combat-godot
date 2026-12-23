@@ -62,6 +62,8 @@ public sealed class CombatResult
 	public bool DummyDefeated;
 	public bool TargetKnockdown;
 	public bool Blocked;
+	public int Side;
+	public bool SweepKnockdown;
 
 	public override string ToString() =>
 		$"{Event} ok={Ok} action={Action} dmg={Damage} remaining={Remaining:0.00}";
@@ -84,10 +86,24 @@ public sealed class CombatModel
 	public const float KnockdownEscapeDelay = 0.35f;
 	public const float KnockdownDuration = 2.0f;
 	public const float BlockFacingDot = 0.5f; // 120 degree frontal cone
-	// Guard is a persistent toggle: it never times out and has no cooldown. Only
-	// another combat action lowers it (see the LowerGuard call sites).
+	// Guard is a timed cycle: exactly 1.0 s of active guard, then 3.0 s of
+	// downtime. Another combat action also ends the active window and starts the
+	// same downtime. Hits, blocked hits and crowd control never touch it.
+	public const float BlockActiveDuration = 1.0f;
+	public const float BlockDowntimeDuration = 3.0f;
+
 	public const float JumpDuration = 0.55f;
 	public const float DoubleTapWindow = 0.30f;
+
+	// Key 3 sweep: placeholder tuning, deliberately slow and low damage.
+	public const float SweepDamage = 1f;
+	public const float SweepControlDuration = 1.2f;
+
+	public enum JabSide
+	{
+		Left = 0,
+		Right = 1,
+	}
 
 	public const float DodgeDuration = 0.35f;
 	public const float DashDuration = 0.18f;
@@ -109,6 +125,7 @@ public sealed class CombatModel
 		new Dictionary<string, AttackTuning>
 		{
 			["basic_attack"] = new(2.0f, 65f),
+			["sweep"] = new(2.2f, 70f),
 			["spender"] = new(2.0f, 55f),
 			["grab"] = new(2.2f, 50f),
 			["throw"] = new(3.4f, 90f),
@@ -126,6 +143,7 @@ public sealed class CombatModel
 		new Dictionary<string, ActionTiming>
 		{
 			["basic_attack"] = new(0.10f, 0.10f, 0.20f, 0.0f),
+			["sweep"] = new(0.18f, 0.12f, 0.30f, 0.0f),
 			["spender"] = new(0.14f, 0.12f, 0.26f, 0.0f),
 			["grab"] = new(0.10f, 0.08f, 0.16f, 0.15f),
 			["throw"] = new(0.12f, 0.10f, 0.24f, 0.0f),
@@ -143,11 +161,13 @@ public sealed class CombatModel
 		new Dictionary<string, float>
 		{
 			["basic_attack"] = 0.55f,
+			["sweep"] = 4.0f,
 			["spender"] = 1.2f,
 			["stance_switch"] = 0.4f,
 			["dodge"] = 0.9f,
 			["dash"] = 1.2f,
 			["jump"] = 1.4f,
+			["block_downtime"] = BlockDowntimeDuration,
 			["riposte"] = 1.0f,
 			["finisher"] = 1.5f,
 			["knockdown_escape"] = 4.0f,
@@ -161,12 +181,14 @@ public sealed class CombatModel
 	public static readonly IReadOnlyDictionary<string, string> CooldownLabels =
 		new Dictionary<string, string>
 		{
-			["basic_attack"] = "LMB attack",
-			["spender"] = "RMB Focus burst",
+			["basic_attack"] = "LMB/RMB jab",
+			["sweep"] = "3 sweep",
+			["spender"] = "2 Focus burst",
 			["stance_switch"] = "Q stance",
 			["dodge"] = "Dodge (double tap)",
 			["dash"] = "Shift dash",
 			["jump"] = "Space jump",
+			["block_downtime"] = "1 block downtime",
 			["riposte"] = "E riposte",
 			["finisher"] = "E finisher",
 			["knockdown_escape"] = "E KD escape",
@@ -180,7 +202,7 @@ public sealed class CombatModel
 	/// <summary>Stable HUD order for the cooldown panel.</summary>
 	public static readonly string[] ActionOrder =
 	{
-		"basic_attack", "spender", "stance_switch", "dodge", "dash", "jump",
+		"basic_attack", "sweep", "spender", "block_downtime", "stance_switch", "dodge", "dash", "jump",
 		"riposte", "finisher", "knockdown_escape", "grab_escape",
 		"grab", "throw", "launcher", "aerial",
 	};
@@ -191,6 +213,7 @@ public sealed class CombatModel
 	public int DummyHp = MaxDummyHp;
 
 	public bool Blocking;
+	public float BlockTimeLeft;
 
 	public float DodgeTimeLeft;
 	public float DashTimeLeft;
@@ -212,6 +235,7 @@ public sealed class CombatModel
 	public float TargetControlLeft;
 	public string TargetControlKind = "";
 
+	public JabSide CommitSide = JabSide.Left;
 	public string CommitAction = "";
 	public string CommitPhase = "";
 	public float CommitTimeLeft;
@@ -359,6 +383,8 @@ public sealed class CombatModel
 		PlayerHp = MaxPlayerHp;
 		DummyHp = MaxDummyHp;
 		Blocking = false;
+		BlockTimeLeft = 0f;
+		CommitSide = JabSide.Left;
 		DodgeTimeLeft = 0f;
 		DashTimeLeft = 0f;
 		JumpTimeLeft = 0f;
@@ -387,6 +413,15 @@ public sealed class CombatModel
 		foreach (var action in Cooldowns.Keys)
 		{
 			Cooldowns[action] = Mathf.Max(0f, Cooldowns[action] - delta);
+		}
+
+		if (Blocking)
+		{
+			BlockTimeLeft = Mathf.Max(0f, BlockTimeLeft - delta);
+			if (BlockTimeLeft <= 0f)
+			{
+				DropGuard("guard_expired");
+			}
 		}
 
 		DodgeTimeLeft = Mathf.Max(0f, DodgeTimeLeft - delta);
@@ -451,27 +486,38 @@ public sealed class CombatModel
 		TickEnemy(delta);
 	}
 
-	// --- persistent toggle guard -------------------------------------------
+	// --- timed 1 s active / 3 s downtime guard ------------------------------
 
 	/// <summary>
-	/// RMB press. Raises the guard in Guard stance when able; pressing again while
-	/// raised is a no-op, and releasing RMB does nothing at all.
+	/// Key 1. Raises the guard in Guard stance when the other gates and the
+	/// downtime allow it. Pressing while the guard is active is a no-op; releasing
+	/// the key does nothing at all.
 	/// </summary>
 	public bool TryRaiseGuard()
 	{
-		if (Blocking || !CanAct() || Stance != Stance.Guard || IsCommitted())
+		if (Blocking || !CanAct() || Stance != Stance.Guard || IsCommitted()
+			|| !IsActionReady("block_downtime"))
 		{
 			return false;
 		}
 
 		Blocking = true;
+		BlockTimeLeft = BlockActiveDuration;
 		Result(true, "guard_raised");
 		return true;
 	}
 
+	/// <summary>The active guard window as a 0..1 ratio, for the HUD.</summary>
+	public float BlockActiveRatio() =>
+		Blocking ? Mathf.Clamp(BlockTimeLeft / BlockActiveDuration, 0f, 1f) : 0f;
+
+	/// <summary>Remaining guard downtime, or 0 when the guard is ready.</summary>
+	public float BlockDowntimeLeft() => CooldownLeft("block_downtime");
+
 	/// <summary>
-	/// The only way the guard comes down. Called by every combat-action input,
-	/// before its own gates, so a failed action still costs the guard.
+	/// Ends the active guard window and starts the 3 s downtime. Called by the
+	/// 1 s expiry and by every combat-action input, before its own gates, so a
+	/// failed action still costs the guard.
 	/// </summary>
 	public void LowerGuard()
 	{
@@ -480,8 +526,15 @@ public sealed class CombatModel
 			return;
 		}
 
+		DropGuard("guard_lowered");
+	}
+
+	private void DropGuard(string eventName)
+	{
 		Blocking = false;
-		Result(true, "guard_lowered");
+		BlockTimeLeft = 0f;
+		StartCooldown("block_downtime");
+		Result(true, eventName);
 	}
 
 	// --- stance and windows -------------------------------------------------
@@ -593,7 +646,11 @@ public sealed class CombatModel
 
 	// Availability never depends on having a target: any allowed swing commits
 	// and simply whiffs when the active window resolves with nothing in range.
-	public CombatResult TryBasicAttack(Vector3 forward)
+	/// <summary>
+	/// LMB = left jab, RMB = right jab. Both share the one basic-attack cooldown
+	/// and the same tuning, timing, whiff and Focus rules; only the side differs.
+	/// </summary>
+	public CombatResult TryBasicAttack(Vector3 forward, JabSide side = JabSide.Left)
 	{
 		LowerGuard();
 		var gate = ActionGate();
@@ -607,9 +664,32 @@ public sealed class CombatModel
 			return CooldownFailure("basic_attack");
 		}
 
+		CommitSide = side;
 		BeginCommit("basic_attack", forward);
 		StartCooldown("basic_attack");
-		return Result(true, "basic_attack_started", "basic_attack");
+		var result = Result(true, "basic_attack_started", "basic_attack");
+		result.Side = (int)side;
+		return result;
+	}
+
+	/// <summary>Key 3: a committed low sweep that knocks the target down briefly.</summary>
+	public CombatResult TrySweep(Vector3 forward)
+	{
+		LowerGuard();
+		var gate = ActionGate();
+		if (gate != null)
+		{
+			return gate;
+		}
+
+		if (!IsActionReady("sweep"))
+		{
+			return CooldownFailure("sweep");
+		}
+
+		BeginCommit("sweep", forward);
+		StartCooldown("sweep");
+		return Result(true, "sweep_started", "sweep");
 	}
 
 	public CombatResult TrySpender(Vector3 forward)
@@ -822,6 +902,7 @@ public sealed class CombatModel
 		CombatResult result = action switch
 		{
 			"basic_attack" => BasicHit(),
+			"sweep" => SweepHit(),
 			"spender" => SpenderHit(),
 			"riposte" => RiposteHit(),
 			"finisher" => FinisherHit(),
@@ -911,8 +992,9 @@ public sealed class CombatModel
 			case AttackKind.Blockable:
 				if (Stance == Stance.Guard && Blocking && facing)
 				{
-					// Toggle guard: a blocked hit keeps the shield up and only
-					// asks the presentation for a deflection flash.
+					// Timed 1 s / 3 s guard: a blocked hit keeps the current active
+					// window untouched and only asks the presentation for a
+					// crossed-forearm deflection flash.
 					var blocked = Result(true, "blocked");
 					blocked.Blocked = true;
 					return blocked;
@@ -1016,11 +1098,20 @@ public sealed class CombatModel
 		}
 
 		return Stance == Stance.Guard
-			? $"RMB raises/lowers-free guard | C launcher {CooldownText("launcher")} | F grab needs Flow | Space jump {CooldownText("jump")}"
-			: $"LMB build Focus | RMB burst {CooldownText("spender")} | F grab {CooldownText("grab")} | C aerial after launcher";
+			? $"LMB/RMB jab | 1 guard {BlockStatus()} | 3 sweep {CooldownText("sweep")} | C launcher {CooldownText("launcher")}"
+			: $"2 burst {CooldownText("spender")} | LMB/RMB jab | F grab {CooldownText("grab")} | 3 sweep {CooldownText("sweep")}";
 	}
 
-	public string BlockStatus() => Blocking ? "GUARD UP" : "guard down";
+	public string BlockStatus()
+	{
+		if (Blocking)
+		{
+			return $"GUARD {BlockTimeLeft:0.0}s";
+		}
+
+		var downtime = BlockDowntimeLeft();
+		return downtime > 0f ? $"GUARD DOWN {downtime:0.0}s" : "guard ready";
+	}
 
 	/// <summary>Name of the contextual E action right now ("" when none).</summary>
 	public string ContextActionName()
@@ -1208,7 +1299,33 @@ public sealed class CombatModel
 	{
 		DummyHp = Mathf.Max(0, DummyHp - 1);
 		Focus = Mathf.Min(MaxFocus, Focus + 1);
-		return Result(true, "basic_hit", damage: 1);
+		var result = Result(true, "basic_hit", damage: 1);
+		result.Side = (int)CommitSide;
+		return result;
+	}
+
+	/// <summary>
+	/// Sweep hit: damage plus a short knockdown window. An existing target-control
+	/// window (held, airborne, already knocked down) is never extended or refreshed.
+	/// </summary>
+	private CombatResult SweepHit()
+	{
+		DummyHp = Mathf.Max(0, DummyHp - (int)SweepDamage);
+		var result = Result(true, "sweep_hit", damage: (int)SweepDamage);
+		if (DummyHp <= 0)
+		{
+			return result;
+		}
+
+		if (TargetControlLeft <= 0f)
+		{
+			// Same path as throw/launcher/aerial: taking control also cancels the
+			// dummy's committed attack and its telegraph.
+			BeginTargetControl("knockdown", SweepControlDuration);
+			result.SweepKnockdown = true;
+		}
+
+		return result;
 	}
 
 	private CombatResult SpenderHit()
@@ -1362,6 +1479,7 @@ public sealed class CombatModel
 	{
 		var result = Result(true, "attack_miss", action);
 		result.MissReason = reason;
+		result.Side = (int)CommitSide;
 		return result;
 	}
 

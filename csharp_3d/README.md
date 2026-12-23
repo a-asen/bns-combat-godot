@@ -17,7 +17,7 @@ NuGet test framework.
 | `scripts/CombatModel.cs` | Rules only: tuning tables, cooldowns, commitment, block, CC, enemy commitment |
 | `scripts/CombatArena.cs` | Pure XZ helpers: flatten, camera-relative movement, clamps, yaw, ground ray |
 | `scripts/Main.cs` | `Node3D` scene: world build, input, dummy AI, procedural animation, camera |
-| `scripts/Hud.cs` | `Control` HUD: health, Focus, stance, guard badge, cooldown list, big E prompt, hints |
+| `scripts/Hud.cs` | `Control` HUD: health, Focus, stance, timed-guard badge/bar, cooldown list, big E prompt, hints |
 | `scripts/Visuals.cs` | Procedural mesh/material helpers |
 | `scenes/Main.tscn` | Playable scene |
 | `scenes/TestRunner.tscn` | Headless test scene |
@@ -30,8 +30,11 @@ NuGet test framework.
 | WASD | move, relative to the camera |
 | Mouse | orbit the third-person camera; the player faces the camera direction |
 | Tab (hold) | soft lock: face the dummy and let the camera follow it |
-| LMB | basic attack (builds Focus) |
-| RMB | raise (toggle) the guard in Guard stance; press to spend 2 Focus in Flow |
+| LMB | LEFT straight jab (shared basic attack, builds Focus) |
+| RMB | RIGHT straight jab (same shared cooldown, builds Focus) |
+| 1 | guard: 1.0 s active window, then 3.0 s downtime (Guard stance only) |
+| 2 | Focus burst in Flow (2 Focus paid at commit) |
+| 3 | low sweep kick: 1 damage + 1.2 s knockdown |
 | Q (tap) | switch Guard/Flow stance |
 | Q (double tap) | dodge LEFT relative to the camera facing |
 | Space | jump (airborne beats the red slam) |
@@ -46,7 +49,8 @@ NuGet test framework.
 ## Mechanics
 
 The C# model is a direct port of the 2D prototype's rules; the scene only supplies positions and
-presentation.
+presentation. The player fights unarmed kung-fu with fists, forearms and legs (no weapon mesh), while
+the enemy keeps his stick and its existing weapon animations.
 
 - **Directional attacks.** `CombatModel.AttackTunings` holds one range and one cone half-angle per
   action. Basic 2.0 m / 65 deg, Focus burst 2.0 / 55, grab 2.2 / 50, throw 3.4 / 90, launcher 2.0 / 50,
@@ -65,23 +69,38 @@ presentation.
   movement scale. Start-up and the active window root the player (grab 15%, aerial 20%) and reject
   other input; recovery allows new actions (dodge cancels it) at 60% movement. Dodge and dash keep
   their own directed movement.
-- **Persistent toggle guard.** RMB presses the guard up in Guard stance. It has no duration, no meter
-  and no cooldown; releasing RMB does nothing, and pressing RMB while it is already up is a no-op. The
-  guard stays up through movement, camera, soft lock, hits, blocked hits, knockdown and grabs; it only
-  comes down when another combat action is input (LMB, Flow RMB burst, Q stance, dodge, dash, jump, F,
-  C, E, reset) — even when that action then fails its own stance/cooldown/resource check. A new guard
-  cannot be raised while unable to act. A frontal 120-degree cone blocks (dot >= 0.5); sides and back
-  bypass it. Blocked hits keep the shield up and return a `blocked` result that drives the deflection
-  animation. Knockdown and grabs keep the guard *state* too; only the shield visual is hidden while
-  the player is grounded or held, and it returns on recovery. The four old timed-block cooldown rows
-  (`block_release`/`block_cancel`/`block_hit`/`block_expire`) are gone from the model, the HUD and the
-  cooldown table.
-- **Cooldowns.** One table for 14 actions (`CombatModel.CooldownDurations`) with labels; the HUD lists
+- **Timed guard cycle (key 1).** Key 1 raises the guard only in Guard stance, when the action gates and
+  the downtime allow it. The active window is exactly **1.0 s** (`BlockActiveDuration`); when it ends
+  the guard drops and a **3.0 s** downtime starts (`block_downtime` cooldown row). Releasing the key
+  does nothing, pressing 1 while the guard is up is a no-op, and pressing 1 during the downtime is
+  refused (the HUD shows the remaining time; the message line repeats it). Any other combat action
+  also lowers the guard immediately and starts the same 3.0 s downtime, even when that action then
+  fails its own gates (LMB/RMB jab, 2 burst, 3 sweep, Q stance, dodge, dash, jump, F, C, E, reset).
+  Hits, blocked hits, knockdown and grabs never lower the guard and never add downtime; the timer keeps
+  running through crowd control, only the visual hides while the player is grounded or held. Blocked
+  hits keep the current active window untouched and never add extra lockout. A frontal 120-degree cone
+  blocks (dot >= 0.5); sides and back bypass it. The HUD badge shows `1 GUARD 0.7s` while active and
+  `1 GUARD DOWN 2.1s` during downtime, with a small bar for the same state.
+- **Cooldowns.** One table for 16 actions (`CombatModel.CooldownDurations`) with labels; the HUD lists
   each one with remaining seconds. Focus burst pays 2 Focus at commit.
+- **Key 2 owns the Focus burst** (the old RMB action) so that RMB is free to become the right jab.
+- **Jabs (LMB / RMB).** Both are the same `basic_attack` action — identical tuning, timing, whiff and
+  Focus rules and one shared 0.55 s cooldown — and only the side differs: LMB = left straight punch,
+  RMB = right straight punch. The result and commit carry the side so the rig extends the matching arm
+  and the fist-trail effect spawns on that side. A jab can whiff with no target and still pays the
+  shared cooldown.
+- **Sweep (key 3).** A committed low round kick: `AttackTunings["sweep"]` = 2.2 m / 70 deg cone,
+  start-up 0.18 s / active 0.12 s / recovery 0.30 s, rooted movement, 4.0 s cooldown, 1 damage plus a
+  1.2 s target knockdown control window. It can start with no target and whiffs for the normal cost.
+  On a target that is already held, airborne or knocked down it still deals damage but **never
+  extends or refreshes** the existing control window; the dummy AI resumes when that window ends. The
+  pose is a crouched body turn with a low leg swing plus a ground arc and dust ring, visibly different
+  from the jabs, launcher and aerial.
 - **Space jump.** `TryJump` has a 0.55 s airborne window and a 1.4 s cooldown (own row in the table).
   While airborne the player avoids the red unblockable attack entirely — no damage and no knockdown —
-  and nothing else: yellow, cyan and purple keep their normal rules. Jumping lowers the toggle guard
-  and cancels any deferred tap. The rig rises, hangs, lands with a squash and a dust ring.
+  and nothing else: yellow, cyan and purple keep their normal rules. Jumping lowers the guard and
+  starts its downtime, and cancels any deferred tap. The rig rises, hangs, lands with a squash and a
+  dust ring.
 - **Stances and combos.** Cyan tells open a 0.45 s riposte window; a riposte cancels the committed
   enemy strike the moment it starts (so even a late press cannot be hit) and opens a 2.5 s combo
   window. The finisher deals 2 in Guard and 3 in Flow. Stance switching costs 0.4 s and lowers the
@@ -99,11 +118,11 @@ presentation.
     runs the context action; a second E inside the window cancels it and dodges RIGHT.
   - **An urgent second E is always immediate**, even if the first tap was deferred, so a riposte is
     never delayed into missing its window.
-  - Any other combat input (LMB, Flow burst, dash, jump, F, C, RMB guard raise is exempt) cancels a
-    deferred tap; `R` clears the buffer.
+  - Any other combat input (LMB/RMB jab, 2 burst, 3 sweep, dash, jump, F, C, key 1 guard raise is
+    exempt) cancels a deferred tap; `R` clears the buffer.
   - Dodges use the existing dodge invulnerability and 0.9 s cooldown, and are perpendicular to the
     current facing (left/right), so camera aim and soft lock steer them. A directional dodge lowers
-    the toggle guard like every other combat action.
+    the guard and starts its downtime like every other combat action.
 - **Grab / throw and launcher / aerial.** Flow grab starts a 1.4 s hold; a second F throws for 2 damage
   plus a knockdown control window, and a hold that lapses before the throw's active frame whiffs
   cleanly. Guard launcher puts the dummy airborne for 1.4 s; Q then C deals 3 damage plus a knockdown.
@@ -111,14 +130,14 @@ presentation.
 - **Enemy tells.** Yellow blockable, cyan counterable, red unblockable (1 damage + knockdown), purple
   grab (no damage, distinct grabbed state). Knockdown and grab both have a delayed E escape (0.35 s /
   0.4 s) with a 4.0 s cooldown each after a successful escape, plus automatic recovery (2.0 s / 1.8 s,
-  unchanged). Crowd control locks offence but no longer lowers an existing guard. A large HUD prompt
-  names the current E action (`RIPOSTE`, `FINISHER`, `ESCAPE KNOCKDOWN`, `ESCAPE GRAB`, or no context
-  action) with its window or cooldown time.
+  unchanged). Crowd control locks offence; the guard state and its timer keep running underneath it,
+  and only the visual hides. A large HUD prompt names the current E action (`RIPOSTE`, `FINISHER`,
+  `ESCAPE KNOCKDOWN`, `ESCAPE GRAB`, or no context action) with its window or cooldown time.
 - **Presentation.** A hierarchical primitive rig per fighter (root -> rig -> hip -> torso, head, arms,
   legs, weapon pivot), a ground fan for the enemy telegraph (sized by the locked action's cone/range)
-  and for the player's committed swing, a persistent shield slab plus block cone with an idle shimmer,
-  a deflection arc on every blocked hit, and a HUD with health, Focus, stance, guard state badge,
-  cooldown list, big E prompt, context hints and messages.
+  and for the player's committed swing, a crossed-forearm guard pose plus the frontal block cone with
+  an idle shimmer, a deflection spark arc on every blocked hit, and a HUD with health, Focus, stance,
+  timed-guard badge/bar, cooldown list, big E prompt, context hints and messages.
 
 ## Animation and effects
 
@@ -160,12 +179,11 @@ stays under 0.01 (radians or metres); the player's committed lunge is blended th
 - **Grab.** The grabbed player is lifted ~0.3 m, tilted and shaken while the hold lasts, with a tether
   beam between the enemy's arm and the player's chest; escaping or auto-recovering pops a purple burst
   and clears the lift.
-- **Block.** The toggle guard shows a persistent shield slab plus the frontal block cone with a slow
-  idle shimmer (there is no meter to drain and no expiry flash, because the guard has no duration).
-  Every blocked hit flashes the shield brighter and spawns a deflection arc aimed along the attacker
-  direction plus a spark ring; the guard stays up. The shield is hidden while the player is knocked
-  down or held, but the model's guard state persists and the shield returns as soon as the player is
-  back on their feet.
+- **Guard.** The unarmed fighter raises crossed forearms in front of the chest (no weapon or shield
+  slab) plus the frontal block cone with a slow idle shimmer; the arms blend in and out instead of
+  snapping. Every blocked hit flashes the forearms and spawns a deflection spark arc aimed along the
+  attacker direction plus a spark ring, and the active window keeps running. The pose hides while the
+  player is knocked down or held, and returns as soon as the guard pose is allowed again.
 
 Every effect owns a lifetime and hides itself when it expires (rings are pooled in `scripts/CombatFx.cs`).
 Damping uses `1 - exp(-speed * dt)` so behaviour is frame-rate independent, and the airborne sine is
@@ -248,12 +266,14 @@ non-zero on failure. It covers:
 
 - `ModelTests.cs`: tuning/cooldown table invariants, front/side/back/out-of-range cones for every
   player action and enemy tell, free whiffs with cooldown and Focus costs, active-window timing and
-  boundary expiry, commitment lockdown and movement scales, persistent toggle guard (release is a
-  no-op, a repeated raise is a no-op, every combat action lowers it, blocked hits and crowd control do
-  not), the absence of the old timed-block rows, Space jump (airborne avoids only the red slam,
-  cooldown, guard lowering), 4 s escape cooldowns, the E prompt text, dodge vs dash, riposte/finisher
-  and combo windows, stance cooldowns, grab/throw and hold expiry, launcher/aerial and clean landing,
-  crowd-control gating, locked enemy direction with sidesteps, and reset.
+  boundary expiry, commitment lockdown and movement scales, the timed guard cycle (1.0 s active, 3.0 s
+  downtime, key 1 during active/downtime, every combat action lowering it, hits/blocked hits/CC not
+  lowering it, blocked hits keeping the window), left/right jab identity on one shared cooldown,
+  the 2 Focus burst cost, sweep tuning/whiff/cone/hit/control expiry/no-refresh against held, airborne
+  and knocked-down targets, Space jump (airborne avoids only the red slam, cooldown, guard lowering),
+  4 s escape cooldowns, the E prompt text, dodge vs dash, riposte/finisher and combo windows, stance
+  cooldowns, grab/throw and hold expiry, launcher/aerial and clean landing, crowd-control gating,
+  locked enemy direction with sidesteps, and reset.
 - `ArenaTests.cs`: XZ flattening, range on the ground plane, camera-relative movement at several
   yaws, the `RightOf` dodge-right basis, arena clamps, movement scale steps, yaw helpers, ground-ray
   aim, and vertical-offset tolerance.
@@ -262,19 +282,22 @@ non-zero on failure. It covers:
   Q/E overlap regressions (a Q after an urgent E is a fresh single tap, not a phantom dodge; a Q
   replaced by a deferred E never fires its stance switch afterwards).
 - `SceneTests.cs`: instantiates the real `Main` scene, builds the world/HUD/camera/meshes, advances the
-  dummy AI, checks the telegraph mesh, lands a committed hit through the scene's own resolution, raises
-  the toggle guard (shield stays up with no duration, a blocked tell keeps it and spawns the deflection
-  arc), and checks that target control pauses and then resumes the dummy.
+  dummy AI, checks the telegraph mesh, lands a committed hit through the scene's own resolution, runs
+  the timed guard (cone + crossed-forearm pose, window closes after 1 s, downtime clears, a blocked
+  tell keeps the guard and spawns the deflection arc), and checks that target control pauses and then
+  resumes the dummy.
 - `AnimationTests.cs`: rig structure for both fighters, effect nodes and their reset, per-tell wind-up /
   strike / recovery silhouettes (weapon pitch, hip drop, lunge) differing by attack kind, slash/thrust/
   shockwave effects following their owner, both a normal and a late-window riposte interrupting the
   enemy strike with no damage and a stagger spin that resolves, phase-seam pose continuity at a 1 ms
   step (wind-up entry, start-up/active and active/recovery for all four tells plus the player lunge),
-  the knock-up arc (rises above 0.6 m and lands back down), the jump arc with its landing dust ring, the player knockdown pose entering and leaving, the grab
+  the knock-up arc (rises above 0.6 m and lands back down), the jump arc with its landing dust ring,
+  the unarmed player (weapon hidden, fists shown) versus the armed enemy, left/right jab poses, the
+  sweep leg swing + ground arc + dummy resume, the player knockdown pose entering and leaving, the grab
   lift and tether clearing after the escape, all rig transforms finite and bounded over a 10 s run, and
   `ResetFight()` clearing every effect and pose.
 
-Current result: **424 checks, 0 failures**.
+Current result: **504 checks, 0 failures**.
 
 ## Notes and simplifications
 
@@ -284,6 +307,7 @@ Current result: **424 checks, 0 failures**.
   which is the natural third-person analogue.
 - Meshes are primitives, fans and arc ribbons built at runtime; there is no `AnimationPlayer`, no
   skeleton and no external asset. Poses are pure functions of the model state and a few damped blends
-  (`CommitPhaseRatio()`, `JumpProgress()`, `EnemyPhase`, `TargetAirborne`, `TargetControlKind`).
+  (`CommitPhaseRatio()`, `JumpProgress()`, `BlockActiveRatio()`, `EnemyPhase`, `TargetAirborne`,
+  `TargetControlKind`).
 - The dummy stands still and attacks on a fixed cadence (idle 1.0 s -> tell -> strike -> recovery), the
   same rhythm as the 2D prototype; it never turns during a locked strike.

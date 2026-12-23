@@ -194,6 +194,55 @@ public static class AnimationTests
 
 		c.Check(RigIsSane(main), "all rig transforms stay finite and inside sensible bounds");
 
+		// --- kung-fu player vs armed enemy --------------------------------
+		c.Check(!main.PlayerRig.Weapon.Visible && main.PlayerRig.Unarmed,
+			"the player fights unarmed with the weapon hidden");
+		c.Check(main.PlayerRig.FistLeft.Visible && main.PlayerRig.FistRight.Visible,
+			"the player rig shows fists instead of a weapon");
+		c.Check(main.EnemyRig.Weapon.Visible && !main.EnemyRig.Unarmed,
+			"the enemy keeps his stick and its animations");
+
+		var leftJab = JabPose(main, CombatModel.JabSide.Left);
+		var rightJab = JabPose(main, CombatModel.JabSide.Right);
+		c.Check(leftJab.Left.X < -0.8f && leftJab.Right.X > -1.0f,
+			"the left jab extends the left arm while the right stays guarding");
+		c.Check(rightJab.Right.X < -0.8f && rightJab.Left.X > -1.0f,
+			"the right jab extends the right arm while the left stays guarding");
+		c.Check(Mathf.Abs(leftJab.Left.X - rightJab.Left.X) > 0.5f,
+			"the left and right jab poses differ");
+
+		main.Model.Reset();
+		main.PlayerPos = new Vector3(-1.2f, 0f, 0f);
+		main.DummyPos = new Vector3(0.2f, 0f, 0f);
+		var sweepHp = main.Model.DummyHp;
+		c.Check(main.Model.TrySweep(Vector3.Right).Ok, "the scene can start a sweep");
+		var sweepFxSeen = false;
+		var legSwing = 0f;
+		for (var i = 0; i < 45; i++)
+		{
+			main._Process(1.0f / 60f);
+			sweepFxSeen |= main.Fx.SweepArcVisible;
+			legSwing = Mathf.Max(legSwing, Mathf.Abs(main.PlayerRig.LegRight.Rotation.X));
+		}
+
+		c.Check(sweepFxSeen, "the sweep spawns its low ground arc");
+		c.Check(legSwing > 0.5f, "the sweep swings the leg for a low kick");
+		c.Check(main.Model.DummyHp == sweepHp - 1, "the sweep damages the dummy in the scene");
+		c.Check(main.Model.TargetControlKind == "knockdown", "the sweep drops the dummy");
+		for (var i = 0; i < 220; i++)
+		{
+			main._Process(1.0f / 60f);
+		}
+
+		var resumedAfterSweep = false;
+		for (var i = 0; i < 400 && !resumedAfterSweep; i++)
+		{
+			main._Process(1.0f / 60f);
+			resumedAfterSweep = main.Model.EnemyPhase.Length > 0;
+		}
+
+		c.Check(resumedAfterSweep, "the dummy resumes its cycle after the sweep control expires");
+
 		// --- reset clears the presentation ---------------------------------
 		main.ResetFight();
 		c.Check(!fx.AnyRingVisible && !fx.SlashVisible && !fx.ThrustVisible && !fx.TetherVisible,
@@ -492,6 +541,22 @@ public static class AnimationTests
 			main.EnemyRig.Rig.Position.Z,
 			main.EnemyRig.BodyPivot.Position.Y,
 			main.EnemyRig.ArmLeft.Rotation.X);
+	}
+
+	private static (Vector3 Left, Vector3 Right) JabPose(Main main, CombatModel.JabSide side)
+	{
+		main.Model.Reset();
+		main.Model.TryBasicAttack(Vector3.Right, side);
+		for (var i = 0; i < 40; i++)
+		{
+			main._Process(1.0f / 60f);
+			if (main.Model.CommitPhase == CombatModel.PhaseActive && main.Model.CommitPhaseRatio() >= 0.7f)
+			{
+				break;
+			}
+		}
+
+		return (main.PlayerRig.ArmLeft.Rotation, main.PlayerRig.ArmRight.Rotation);
 	}
 
 	private static float DistanceXZ(Vector3 a, Vector3 b)

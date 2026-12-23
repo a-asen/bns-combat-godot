@@ -224,6 +224,140 @@ public static class Animation
 		rig.Rig.Rotation = new Vector3(0f, spinTurns * Mathf.Tau, tilt);
 	}
 
+	// --- unarmed player poses -------------------------------------------------
+
+	/// <summary>
+	/// Unarmed commit pose. Jab (left/right straight punch), low sweep kick, and a
+	/// generic strike for every other action. Continuous across phase seams.
+	/// </summary>
+	public static void PlayerCommit(FighterRig rig, string action, int side, string phase, float ratio)
+	{
+		var t = Smooth(ratio);
+		switch (action)
+		{
+			case "basic_attack":
+			{
+				// side 0 = left straight punch, side 1 = right straight punch.
+				var lead = side == 0 ? rig.ArmLeft : rig.ArmRight;
+				var guard = side == 0 ? rig.ArmRight : rig.ArmLeft;
+				var leadZ = side == 0 ? 0.4f : -0.4f;
+				var guardZ = side == 0 ? -0.95f : 0.95f;
+				var twist = side == 0 ? 0.28f : -0.28f;
+				float armX;
+				float bodyYaw;
+				float lunge;
+				if (phase == CombatModel.PhaseStartup)
+				{
+					armX = Mathf.Lerp(0f, 0.65f, t);
+					bodyYaw = Mathf.Lerp(0f, twist * 0.6f, t);
+					lunge = Mathf.Lerp(0f, -0.06f, t);
+				}
+				else if (phase == CombatModel.PhaseActive)
+				{
+					armX = Mathf.Lerp(0.65f, -1.65f, t);
+					bodyYaw = Mathf.Lerp(twist * 0.6f, -twist, t);
+					lunge = Mathf.Lerp(-0.06f, 0.22f, t);
+				}
+				else
+				{
+					armX = Mathf.Lerp(-1.65f, 0f, t);
+					bodyYaw = Mathf.Lerp(-twist, 0f, t);
+					lunge = Mathf.Lerp(0.22f, 0f, t);
+				}
+
+				lead.Rotation = new Vector3(armX, 0f, leadZ);
+				guard.Rotation = new Vector3(-0.7f, 0f, guardZ);
+				rig.BodyPivot.Rotation = new Vector3(0.08f * t, bodyYaw, 0f);
+				rig.Rig.Position = new Vector3(0f, 0f, -lunge);
+				break;
+			}
+
+			case "sweep":
+			{
+				// Crouch, turn the hips and whip the right leg around low.
+				if (phase == CombatModel.PhaseStartup)
+				{
+					rig.BodyPivot.Position = new Vector3(0f, Mathf.Lerp(rig.HipHeight, rig.HipHeight - 0.3f, t), 0f);
+					rig.BodyPivot.Rotation = new Vector3(Mathf.Lerp(0f, 0.25f, t), Mathf.Lerp(0f, 0.6f, t), 0f);
+					rig.LegRight.Rotation = new Vector3(Mathf.Lerp(0f, -0.5f, t), 0f, Mathf.Lerp(0f, 0.4f, t));
+					rig.LegLeft.Rotation = new Vector3(0f, 0f, Mathf.Lerp(0f, -0.35f, t));
+					rig.ArmLeft.Rotation = new Vector3(-0.9f * t, 0f, 0.75f);
+					rig.ArmRight.Rotation = new Vector3(-0.9f * t, 0f, -1.0f);
+					rig.Rig.Position = new Vector3(0f, 0f, Mathf.Lerp(0f, -0.08f, t));
+				}
+				else if (phase == CombatModel.PhaseActive)
+				{
+					rig.BodyPivot.Position = new Vector3(0f, Mathf.Lerp(rig.HipHeight - 0.3f, rig.HipHeight - 0.42f, t), 0f);
+					rig.BodyPivot.Rotation = new Vector3(Mathf.Lerp(0.25f, 0.35f, t), Mathf.Lerp(0.6f, -0.9f, t), 0f);
+					rig.LegRight.Rotation = new Vector3(Mathf.Lerp(-0.5f, -1.15f, t), 0f, Mathf.Lerp(0.4f, 1.15f, t));
+					rig.LegLeft.Rotation = new Vector3(0f, 0f, Mathf.Lerp(-0.35f, -0.15f, t));
+					rig.ArmLeft.Rotation = new Vector3(-0.9f, 0f, 0.75f);
+					rig.ArmRight.Rotation = new Vector3(-0.6f, 0f, -1.1f);
+					rig.Rig.Position = new Vector3(0f, 0f, Mathf.Lerp(-0.08f, -0.24f, t));
+				}
+				else
+				{
+					rig.BodyPivot.Position = new Vector3(0f, Mathf.Lerp(rig.HipHeight - 0.42f, rig.HipHeight, t), 0f);
+					rig.BodyPivot.Rotation = new Vector3(Mathf.Lerp(0.35f, 0f, t), Mathf.Lerp(-0.9f, 0f, t), 0f);
+					rig.LegRight.Rotation = new Vector3(Mathf.Lerp(-1.15f, 0f, t), 0f, Mathf.Lerp(1.15f, 0f, t));
+					rig.LegLeft.Rotation = Vector3.Zero;
+					rig.ArmLeft.Rotation = new Vector3(Mathf.Lerp(-0.9f, 0f, t), 0f, Mathf.Lerp(0.75f, 0.45f, t));
+					rig.ArmRight.Rotation = new Vector3(Mathf.Lerp(-0.6f, 0f, t), 0f, Mathf.Lerp(-1.1f, -0.45f, t));
+					rig.Rig.Position = new Vector3(0f, 0f, Mathf.Lerp(-0.24f, 0f, t));
+				}
+
+				break;
+			}
+
+			default:
+			{
+				// Every other committed action keeps the old lunge/swing timing but
+				// drives the arms instead of the (hidden) weapon.
+				float lunge;
+				float swing;
+				float lean;
+				if (phase == CombatModel.PhaseStartup)
+				{
+					lunge = Mathf.Lerp(0f, -0.08f, t);
+					swing = Mathf.Lerp(0f, 0.95f, t);
+					lean = Mathf.Lerp(0f, -0.1f, t);
+				}
+				else if (phase == CombatModel.PhaseActive)
+				{
+					lunge = Mathf.Lerp(-0.08f, 0.26f, t);
+					swing = Mathf.Lerp(0.95f, -0.95f, t);
+					lean = Mathf.Lerp(-0.1f, 0.2f, t);
+				}
+				else
+				{
+					lunge = Mathf.Lerp(0.26f, 0f, t);
+					swing = Mathf.Lerp(-0.95f, 0f, t);
+					lean = Mathf.Lerp(0.2f, 0f, t);
+				}
+
+				rig.Rig.Position = new Vector3(0f, 0f, -lunge);
+				rig.BodyPivot.Rotation = new Vector3(lean * 1.1f, swing * 0.22f, 0f);
+				rig.ArmLeft.Rotation = new Vector3(swing * 0.9f, 0f, 0.55f);
+				rig.ArmRight.Rotation = new Vector3(swing * 0.9f, 0f, -0.75f);
+				break;
+			}
+		}
+	}
+
+	/// <summary>Crossed-forearm kung-fu guard, blended in and out.</summary>
+	public static void PlayerGuard(FighterRig rig, float blend)
+	{
+		if (blend <= 0.001f)
+		{
+			return;
+		}
+
+		rig.BodyPivot.Position = new Vector3(0f, rig.HipHeight - (0.06f * blend), 0f);
+		rig.BodyPivot.Rotation = new Vector3(0.1f * blend, 0.3f * blend, 0f);
+		rig.ArmLeft.Rotation = new Vector3(-1.35f * blend, 0f, Mathf.Lerp(0.45f, 1.05f, blend));
+		rig.ArmRight.Rotation = new Vector3(-1.35f * blend, 0f, Mathf.Lerp(-0.45f, -1.05f, blend));
+	}
+
 	/// <summary>Jump pose: rig lift, tucked torso and pulled-up legs.</summary>
 	public static void PlayerJump(FighterRig rig, float lift, float tuck)
 	{

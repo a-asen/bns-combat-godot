@@ -31,6 +31,16 @@ public partial class CombatFx : Node3D
 	private Vector3 _thrustFrom;
 	private Vector3 _thrustDirection = Vector3.Forward;
 
+	private MeshInstance3D _fistTrail;
+	private StandardMaterial3D _fistTrailMaterial;
+	private float _fistLife;
+	private float _fistDuration;
+
+	private MeshInstance3D _sweepArc;
+	private StandardMaterial3D _sweepArcMaterial;
+	private float _sweepLife;
+	private float _sweepDuration;
+
 	private MeshInstance3D _deflect;
 	private StandardMaterial3D _deflectMaterial;
 	private float _deflectLife;
@@ -43,6 +53,8 @@ public partial class CombatFx : Node3D
 	public bool SlashVisible => _slash != null && _slash.Visible;
 	public bool ThrustVisible => _thrust != null && _thrust.Visible;
 	public bool DeflectVisible => _deflect != null && _deflect.Visible;
+	public bool FistTrailVisible => _fistTrail != null && _fistTrail.Visible;
+	public bool SweepArcVisible => _sweepArc != null && _sweepArc.Visible;
 	public bool TetherVisible => _tetherRoot != null && _tetherRoot.Visible;
 	public bool AnyRingVisible
 	{
@@ -68,6 +80,18 @@ public partial class CombatFx : Node3D
 		_slash.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
 		_slash.Visible = false;
 		AddChild(_slash);
+
+		_fistTrailMaterial = Visuals.MakeMaterial(new Color(0.8f, 0.95f, 1f, 0f), unshaded: true, transparent: true);
+		_fistTrail = Visuals.MakeMesh("FistTrail", Visuals.Box(0.1f, 0.1f, 0.8f), _fistTrailMaterial, Vector3.Zero);
+		_fistTrail.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		_fistTrail.Visible = false;
+		AddChild(_fistTrail);
+
+		_sweepArcMaterial = Visuals.MakeMaterial(new Color(1f, 0.88f, 0.6f, 0f), unshaded: true, transparent: true);
+		_sweepArc = Visuals.MakeMesh("SweepArc", Visuals.BuildArcRibbon(0.7f, 1.7f, 55f), _sweepArcMaterial, Vector3.Zero);
+		_sweepArc.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		_sweepArc.Visible = false;
+		AddChild(_sweepArc);
 
 		_deflectMaterial = Visuals.MakeMaterial(new Color(0.5f, 0.95f, 1f, 0f), unshaded: true, transparent: true);
 		_deflect = Visuals.MakeMesh("DeflectArc", Visuals.BuildArcRibbon(0.55f, 1.25f, 55f), _deflectMaterial, Vector3.Zero);
@@ -125,6 +149,18 @@ public partial class CombatFx : Node3D
 		_slashLife = 0f;
 		_thrustLife = 0f;
 		_deflectLife = 0f;
+		_fistLife = 0f;
+		_sweepLife = 0f;
+		if (_fistTrail != null)
+		{
+			_fistTrail.Visible = false;
+		}
+
+		if (_sweepArc != null)
+		{
+			_sweepArc.Visible = false;
+		}
+
 		if (_deflect != null)
 		{
 			_deflect.Visible = false;
@@ -190,6 +226,38 @@ public partial class CombatFx : Node3D
 		_thrust.Visible = true;
 		_thrustMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.65f);
 		UpdateThrustTransform(0.35f);
+	}
+
+	/// <summary>Short straight-punch trail, offset to the jabbing side.</summary>
+	public void SpawnFistTrail(Vector3 from, Vector3 direction, int side, Color color, float duration)
+	{
+		var dir = CombatArena.Flat(direction);
+		if (dir.LengthSquared() < 0.0001f)
+		{
+			dir = Vector3.Forward;
+		}
+
+		var yaw = CombatArena.YawTowards(Vector3.Zero, dir);
+		var right = CombatArena.RightOf(dir);
+		_fistLife = Mathf.Max(0.05f, duration);
+		_fistDuration = _fistLife;
+		_fistTrail.Position = from + (right * (side == 0 ? -0.22f : 0.22f)) + (dir.Normalized() * 0.35f);
+		_fistTrail.Rotation = new Vector3(0f, yaw, 0f);
+		_fistTrail.Scale = new Vector3(1f, 1f, 0.6f);
+		_fistTrail.Visible = true;
+		_fistTrailMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.55f);
+	}
+
+	/// <summary>Low ground arc for the Key 3 sweep kick.</summary>
+	public void SpawnSweepArc(Vector3 at, float yaw, Color color, float duration)
+	{
+		_sweepLife = Mathf.Max(0.05f, duration);
+		_sweepDuration = _sweepLife;
+		_sweepArc.Position = new Vector3(at.X, 0.16f, at.Z);
+		_sweepArc.Rotation = new Vector3(0f, yaw, 0f);
+		_sweepArc.Scale = new Vector3(0.8f, 1f, 0.8f);
+		_sweepArc.Visible = true;
+		_sweepArcMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.6f);
 	}
 
 	/// <summary>
@@ -271,6 +339,42 @@ public partial class CombatFx : Node3D
 				_slash.Rotation = new Vector3(0.18f, _slash.Rotation.Y + (dt * 5.5f), -0.5f);
 				var color = _slashMaterial.AlbedoColor;
 				_slashMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.55f * (1f - eased));
+			}
+		}
+
+		if (_fistLife > 0f)
+		{
+			_fistLife -= dt;
+			if (_fistLife <= 0f)
+			{
+				_fistTrail.Visible = false;
+			}
+			else
+			{
+				var progress = 1f - (_fistLife / _fistDuration);
+				var scale = Mathf.Lerp(0.6f, 1.3f, Animation.Smooth(progress));
+				_fistTrail.Scale = new Vector3(1f, 1f, scale);
+				var color = _fistTrailMaterial.AlbedoColor;
+				_fistTrailMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.55f * (1f - progress));
+			}
+		}
+
+		if (_sweepLife > 0f)
+		{
+			_sweepLife -= dt;
+			if (_sweepLife <= 0f)
+			{
+				_sweepArc.Visible = false;
+			}
+			else
+			{
+				var progress = 1f - (_sweepLife / _sweepDuration);
+				var eased = Animation.Smooth(progress);
+				var scale = Mathf.Lerp(0.8f, 1.35f, eased);
+				_sweepArc.Scale = new Vector3(scale, 1f, scale);
+				_sweepArc.Rotation = new Vector3(0f, _sweepArc.Rotation.Y + (dt * 4.5f), 0f);
+				var color = _sweepArcMaterial.AlbedoColor;
+				_sweepArcMaterial.AlbedoColor = new Color(color.R, color.G, color.B, 0.6f * (1f - eased));
 			}
 		}
 

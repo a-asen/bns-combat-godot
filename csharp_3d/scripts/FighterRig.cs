@@ -21,18 +21,22 @@ public partial class FighterRig : Node3D
 	public MeshInstance3D LegLeft { get; private set; }
 	public MeshInstance3D LegRight { get; private set; }
 	public MeshInstance3D Weapon { get; private set; }
+	public MeshInstance3D FistLeft { get; private set; }
+	public MeshInstance3D FistRight { get; private set; }
 	public MeshInstance3D Shadow { get; private set; }
 	public StandardMaterial3D BodyMaterial { get; private set; }
 	public StandardMaterial3D AccentMaterial { get; private set; }
 
 	public float HipHeight { get; private set; } = DefaultHipHeight;
+	public bool Unarmed { get; private set; }
 	public Vector3 WeaponRestRotation { get; private set; } = new(-0.25f, 0f, 0.22f);
 	public Vector3 WeaponRestPosition { get; private set; } = new(0.4f, 0.3f, -0.05f);
 
 	/// <summary>Builds root -> rig -> hip pivot -> torso/head/arms/legs/weapon.</summary>
-	public static FighterRig Build(string name, Color bodyColor, Color accentColor, float hipHeight = DefaultHipHeight)
+	public static FighterRig Build(string name, Color bodyColor, Color accentColor, float hipHeight = DefaultHipHeight,
+		bool unarmed = false)
 	{
-		var rig = new FighterRig { Name = name, HipHeight = hipHeight };
+		var rig = new FighterRig { Name = name, HipHeight = hipHeight, Unarmed = unarmed };
 		rig.BodyMaterial = Visuals.MakeMaterial(bodyColor);
 		rig.AccentMaterial = Visuals.MakeMaterial(accentColor);
 
@@ -69,6 +73,15 @@ public partial class FighterRig : Node3D
 		rig.Weapon = Visuals.MakeMesh("Weapon", Visuals.Box(0.07f, 0.07f, 1.25f), rig.AccentMaterial,
 			new Vector3(0f, 0f, -0.62f));
 		rig.WeaponPivot.AddChild(rig.Weapon);
+
+		// The unarmed fighter drops the weapon and fights with fists/forearms.
+		rig.Weapon.Visible = !unarmed;
+		rig.FistLeft = Visuals.MakeMesh("FistLeft", Visuals.Sphere(0.13f), rig.AccentMaterial, new Vector3(0f, -0.3f, 0f));
+		rig.FistLeft.Visible = unarmed;
+		rig.ArmLeft.AddChild(rig.FistLeft);
+		rig.FistRight = Visuals.MakeMesh("FistRight", Visuals.Sphere(0.13f), rig.AccentMaterial, new Vector3(0f, -0.3f, 0f));
+		rig.FistRight.Visible = unarmed;
+		rig.ArmRight.AddChild(rig.FistRight);
 
 		rig.Shadow = Visuals.MakeMesh("Shadow", new CylinderMesh
 			{

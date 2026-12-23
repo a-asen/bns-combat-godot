@@ -49,13 +49,18 @@ public partial class Hud : Control
 			HorizontalAlignment.Left, -1, 18, new Color(1f, 0.75f, 0.65f));
 		DrawString(font, new Vector2(18f, 62f), Model.GetContextHint(), HorizontalAlignment.Left, -1, 17, Hint);
 
-		// Toggle guard badge: no meter, no cooldown, just state.
-		var guardRect = new Rect2(18f, 74f, 118f, 24f);
-		DrawRect(guardRect, Model.Blocking ? new Color(0.12f, 0.3f, 0.42f, 0.9f) : new Color(0.1f, 0.12f, 0.16f, 0.85f));
-		DrawRect(guardRect, Model.Blocking ? GuardColor : new Color(0.3f, 0.36f, 0.45f), false, 1f);
+		// Timed guard badge: active window remaining or downtime remaining.
+		var guardRect = new Rect2(18f, 74f, 170f, 24f);
+		var guardUp = Model.Blocking;
+		var guardColor = guardUp ? GuardColor : (Model.BlockDowntimeLeft() > 0f ? Cooling : Dim);
+		DrawRect(guardRect, guardUp ? new Color(0.12f, 0.3f, 0.42f, 0.9f) : new Color(0.1f, 0.12f, 0.16f, 0.85f));
+		DrawRect(guardRect, guardColor, false, 1f);
 		DrawString(font, new Vector2(guardRect.Position.X + 8f, guardRect.Position.Y + 17f),
-			Model.Blocking ? "GUARD UP (toggle)" : "guard down", HorizontalAlignment.Left, -1, 13,
-			Model.Blocking ? GuardColor : Dim);
+			$"1 {Model.BlockStatus()}", HorizontalAlignment.Left, -1, 13, guardColor);
+		var guardBar = new Rect2(guardRect.Position.X + 4f, guardRect.Position.Y + 19f, guardRect.Size.X - 8f, 3f);
+		DrawRect(guardBar, new Color(0.08f, 0.1f, 0.14f, 0.9f));
+		var guardFill = guardUp ? Model.BlockActiveRatio() : 1f - Mathf.Clamp(Model.BlockDowntimeLeft() / CombatModel.BlockDowntimeDuration, 0f, 1f);
+		DrawRect(new Rect2(guardBar.Position, new Vector2(guardBar.Size.X * guardFill, guardBar.Size.Y)), guardColor);
 
 		DrawString(font, new Vector2(panelLeft + 8f, panelTop + 18f), "COOLDOWNS",
 			HorizontalAlignment.Left, -1, 12, Dim);
@@ -84,10 +89,10 @@ public partial class Hud : Control
 
 		DrawString(font, new Vector2(18f, size.Y - 62f), Message, HorizontalAlignment.Left, -1, 16, Ink);
 		DrawString(font, new Vector2(18f, size.Y - 34f),
-			"WASD move | Mouse camera aim | Tab soft lock | LMB attack | RMB raise/toggle guard in Guard / Focus burst in Flow",
+			"WASD move | Mouse aim | Tab soft lock | LMB left jab | RMB right jab | 1 guard (1s up / 3s down) | 2 Focus burst | 3 sweep",
 			HorizontalAlignment.Left, -1, 13, Dim);
 		DrawString(font, new Vector2(18f, size.Y - 14f),
-			"Q stance (tap) / dodge-left (double tap) | E context (tap) / dodge-right (double tap) | Space jump | Shift dash | F grab / throw | C launcher / aerial | R reset | Esc quit",
+			"Q stance (tap) / dodge-left (double tap) | E context (tap) / dodge-right (double tap) | Space jump | Shift dash | F grab/throw | C launcher/aerial | R reset | Esc quit",
 			HorizontalAlignment.Left, -1, 13, Dim);
 	}
 }
