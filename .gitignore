@@ -1,1 +1,10 @@
 .godot/
+
+# C# / .NET build output (csharp_3d)
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.idea/
+*.DotSettings.user

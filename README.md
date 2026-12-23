@@ -14,6 +14,17 @@ All findings are paraphrased. No game assets, dumps, or proprietary content are 
 - [Godot design implications](docs/godot-design-implications.md): a proposed data-driven combat architecture and vertical-slice plan.
 - [Sources](docs/sources.md): annotated bibliography, source-quality notes, and research caveats.
 
+## Two prototype versions
+
+- **2D gray-box prototype (GDScript, repository root):** the reference build of the combat rules,
+  described in this README.
+- **3D vertical slice (C#, `csharp_3d/`):** a third-person, fully 3D port of the same mechanics with
+  primitive meshes and procedural animation, plus its own headless C# test suite. See
+  [csharp_3d/README.md](csharp_3d/README.md) for controls, mechanics, and the exact build/test/run
+  commands.
+
+The two projects are independent Godot projects. The 2D instructions below still apply unchanged.
+
 ## Gray-box combat test
 
 A small Godot 4 playable test is included. It uses placeholder drawing and original mechanics; no game assets are required.
