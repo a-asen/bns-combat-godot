@@ -121,6 +121,8 @@ public static class SceneTests
 
 		c.Check(resumed, "the dummy resumes its attack cycle after target control ends");
 
+		AnimationTests.Run(c, main);
+
 		main.QueueFree();
 	}
 

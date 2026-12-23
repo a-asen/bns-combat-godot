@@ -79,7 +79,8 @@ presentation.
   48% guard uptime).
 - **Cooldowns.** One table for 17 actions (`CombatModel.CooldownDurations`) with labels; the HUD lists
   each one with remaining seconds. Focus burst pays 2 Focus at commit.
-- **Stances and combos.** Cyan tells open a 0.45 s riposte window; a riposte opens a 2.5 s combo
+- **Stances and combos.** Cyan tells open a 0.45 s riposte window; a riposte cancels the committed
+  enemy strike the moment it starts (so even a late press cannot be hit) and opens a 2.5 s combo
   window. The finisher deals 2 in Guard and 3 in Flow. Stance switching costs 0.4 s and drops the
   guard.
 - **Grab / throw and launcher / aerial.** Flow grab starts a 1.4 s hold; a second F throws for 2 damage
@@ -90,10 +91,57 @@ presentation.
   grab (no damage, distinct grabbed state). Knockdown and grab both have a delayed E escape (0.35 s /
   0.4 s) with their own cooldowns and automatic recovery (2.0 s / 1.8 s). Crowd control locks offence
   and drops the guard.
-- **Presentation.** Capsules for fighters, a ground fan for the enemy telegraph (sized by the locked
-  action's cone/range) and for the player's committed swing, a shield slab plus block cone that scales
-  with the meter, weapon wind-up/sweep/recovery, lunge, hit flashes, an airborne lift with a ground
-  shadow, and a HUD with health, Focus, stance, guard meter, cooldown list, context hints and messages.
+- **Presentation.** A hierarchical primitive rig per fighter (root -> rig -> hip -> torso, head, arms,
+  legs, weapon pivot), a ground fan for the enemy telegraph (sized by the locked action's cone/range)
+  and for the player's committed swing, a shield slab plus block cone that scales with the meter, and a
+  HUD with health, Focus, stance, guard meter, cooldown list, context hints and messages.
+
+## Animation and effects
+
+Everything is procedural and presentation-only: the model still owns the rules, and `PlayerPos` /
+`DummyPos` stay authoritative. All offsets live below the fighter roots and are rebuilt every frame
+from damped blends, so nothing accumulates and nothing can drift.
+
+### Rig
+
+`scripts/FighterRig.cs` builds the same hierarchy for both fighters: `Root -> Rig -> BodyPivot
+(hip) -> torso, head, arms, legs, WeaponPivot -> weapon`, plus a ground shadow disc. `ResetPose()`
+restores the neutral pose, which every presentation update calls before applying a pose, so a
+finished effect cannot leak into the next pose.
+
+### Enemy tells (each one is a different silhouette and motion)
+
+| Tell | Wind-up | Strike | Recovery |
+| --- | --- | --- | --- |
+| Yellow (blockable) | weapon cocked over the shoulder, torso wound back | broad diagonal slash across the body, forward lunge | grounded settle back to rest |
+| Cyan (counterable) | crouched coil, weapon pulled to the hip | narrow forward thrust with a lunging step | pull back to guard |
+| Red (unblockable) | both arms and weapon raised fully overhead, body stretched up | committed slam, body drops ~0.3 m and squashes | slow rise back to neutral |
+| Purple (grab) | crouched reach with both arms | long reach lunge for the hold | pull back |
+
+The active frame of each tell spawns a matching effect: a curved slash arc for yellow, a thin beam for
+cyan, an expanding ground shockwave plus camera shake for red, and a small purple burst for the grab.
+A successful riposte spins the enemy rig (a visible stagger) and resolves back to neutral.
+
+Every pose is continuous across `start-up -> active -> recovery`: each phase starts exactly where the
+previous one ended (hip height, weapon roll, crouch scale and lunge), so there are no single-frame
+snaps at the seams. `AnimationTests` samples each seam at a 1 ms step and asserts the residual delta
+stays under 0.01 (radians or metres); the player's committed lunge is blended the same way.
+
+### Hit reactions and control states
+
+- **Knock-up.** Launcher/aerial lifts the dummy along a smooth parabola with hang time, a slow spin and
+  a shrinking ground shadow; the descent is damped and lands with a dust ring and a squash-stretch pop.
+- **Knockdown.** The player interpolates into a grounded pose (fall backwards, arms out) and rises back
+  out of it; a thrown/finished dummy uses the same blended grounded pose. Neither snaps.
+- **Grab.** The grabbed player is lifted ~0.3 m, tilted and shaken while the hold lasts, with a tether
+  beam between the enemy's arm and the player's chest; escaping or auto-recovering pops a purple burst
+  and clears the lift.
+- **Block.** Blocking shows a scaling shield plus the guard meter, a spark ring on a blocked hit, and
+  the existing red "block spent" flash on expiry.
+
+Every effect owns a lifetime and hides itself when it expires (rings are pooled in `scripts/CombatFx.cs`).
+Damping uses `1 - exp(-speed * dt)` so behaviour is frame-rate independent, and the airborne sine is
+clamped before its fractional power so no NaN can reach a transform.
 
 ## Build, test and run
 
@@ -181,8 +229,17 @@ non-zero on failure. It covers:
 - `SceneTests.cs`: instantiates the real `Main` scene, builds the world/HUD/camera/meshes, advances the
   dummy AI, checks the telegraph mesh, lands a committed hit through the scene's own resolution, and
   checks that target control pauses and then resumes the dummy.
+- `AnimationTests.cs`: rig structure for both fighters, effect nodes and their reset, per-tell wind-up /
+  strike / recovery silhouettes (weapon pitch, hip drop, lunge) differing by attack kind, slash/thrust/
+  shockwave effects following their owner, both a normal and a late-window riposte interrupting the
+  enemy strike with no damage and a stagger spin that resolves, phase-seam pose continuity at a 1 ms
+  step (wind-up entry, start-up/active and active/recovery for all four tells plus the player lunge),
+  the knock-up arc
+  (rises above 0.6 m and lands back down), the player knockdown pose entering and leaving, the grab
+  lift and tether clearing after the escape, all rig transforms finite and bounded over a 10 s run, and
+  `ResetFight()` clearing every effect and pose.
 
-Current result: **273 checks, 0 failures**.
+Current result: **348 checks, 0 failures**.
 
 ## Notes and simplifications
 
@@ -190,7 +247,8 @@ Current result: **273 checks, 0 failures**.
   rules identical to the 2D model and is covered by `ArenaTests`.
 - Aiming is camera-relative (captured mouse) with Tab as the soft lock rather than the 2D cursor aim,
   which is the natural third-person analogue.
-- Meshes are primitives and fans built at runtime; there is no `AnimationPlayer` or skeleton. The
-  weapon swing, lunge and shield pulse are driven from `CommitPhaseRatio()` and `BlockRatio()`.
+- Meshes are primitives, fans and arc ribbons built at runtime; there is no `AnimationPlayer`, no
+  skeleton and no external asset. Poses are pure functions of the model state and a few damped blends
+  (`CommitPhaseRatio()`, `BlockRatio()`, `EnemyPhase`, `TargetAirborne`, `TargetControlKind`).
 - The dummy stands still and attacks on a fixed cadence (idle 1.0 s -> tell -> strike -> recovery), the
   same rhythm as the 2D prototype; it never turns during a locked strike.

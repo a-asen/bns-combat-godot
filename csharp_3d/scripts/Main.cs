@@ -4,7 +4,8 @@ namespace BnsCombat3D;
 
 /// <summary>
 /// Third-person 3D vertical slice. The scene owns positions and presentation;
-/// every combat decision comes from <see cref="CombatModel"/>.
+/// every combat decision comes from <see cref="CombatModel"/>. All motion below
+/// the fighter roots is procedural and presentation-only.
 /// </summary>
 public partial class Main : Node3D
 {
@@ -12,10 +13,12 @@ public partial class Main : Node3D
 	public const float DodgeSpeed = 10.5f;
 	public const float DashSpeed = 13.5f;
 	public const float MouseSensitivity = 0.0032f;
-	public const float BodyHeight = 0.9f;
-	public const float AirborneLift = 1.35f;
+	public const float AirborneLift = 1.45f;
 
 	public CombatModel Model { get; } = new();
+	public FighterRig PlayerRig { get; private set; }
+	public FighterRig EnemyRig { get; private set; }
+	public CombatFx Fx { get; private set; }
 	public Vector3 PlayerPos { get; set; } = new(-3.2f, 0f, 0f);
 	public Vector3 DummyPos { get; set; } = new(0.2f, 0f, 0f);
 	public string Message { get; private set; } = "";
@@ -23,19 +26,13 @@ public partial class Main : Node3D
 	private Camera3D _camera;
 	private Node3D _cameraRig;
 	private Node3D _playerRoot;
-	private Node3D _playerBodyRoot;
-	private Node3D _weaponPivot;
-	private MeshInstance3D _playerBody;
+	private Node3D _dummyRoot;
 	private MeshInstance3D _blockShield;
 	private MeshInstance3D _blockFan;
 	private MeshInstance3D _swingArc;
 	private MeshInstance3D _telegraph;
-	private MeshInstance3D _dummyBody;
-	private MeshInstance3D _dummyShadow;
 	private Label3D _dummyLabel;
 	private Label3D _tellLabel;
-	private StandardMaterial3D _playerMaterial;
-	private StandardMaterial3D _dummyMaterial;
 	private StandardMaterial3D _shieldMaterial;
 	private StandardMaterial3D _swingMaterial;
 	private StandardMaterial3D _telegraphMaterial;
@@ -55,7 +52,23 @@ public partial class Main : Node3D
 	private float _blockFlash;
 	private string _swingArcAction = "";
 	private string _telegraphCacheKey = "";
-	private float _airborneLift;
+	private string _lastEnemyPhase = "";
+
+	// Presentation-only animation state (never read by the rules).
+	private float _time;
+	private float _playerDownBlend;
+	private float _playerGrabBlend;
+	private float _playerSquash;
+	private float _dummyDownBlend;
+	private float _dummyLift;
+	private float _dummyLiftTarget;
+	private float _dummySquash;
+	private float _airborneSpin;
+	private bool _wasAirborne;
+	private float _enemyStagger;
+	private float _enemyStaggerSpin;
+	private float _cameraShake;
+	private Vector3 _cameraRest = new(0f, 0f, 5.4f);
 
 	public override void _Ready()
 	{
@@ -76,7 +89,7 @@ public partial class Main : Node3D
 
 	public override void _Process(double delta)
 	{
-		var dt = (float)delta;
+		var dt = Mathf.Clamp((float)delta, 0f, 0.1f);
 		if (Input.IsActionJustPressed("reset"))
 		{
 			ResetFight();
@@ -99,6 +112,14 @@ public partial class Main : Node3D
 		if (Model.HasPendingHit())
 		{
 			ShowResult(Model.ResolveAttack(DummyPos - PlayerPos));
+		}
+
+		// A riposte interrupts the dummy's committed strike the moment it starts,
+		// matching the 2D reference. This reacts to the model state so the scene
+		// behaves the same whether E came from the input path or a direct call.
+		if (Model.CommitAction == "riposte" && Model.EnemyPhase.Length > 0)
+		{
+			InterruptDummy();
 		}
 
 		if (Model.HasEnemyHit() && Model.PlayerHp > 0 && Model.DummyHp > 0)
@@ -216,12 +237,7 @@ public partial class Main : Node3D
 
 		if (Input.IsActionJustPressed("context"))
 		{
-			var result = Model.TryContext(facing);
-			ShowResult(result);
-			if (result.Ok && result.Event == "riposte_started")
-			{
-				InterruptDummy();
-			}
+			ShowResult(Model.TryContext(facing));
 		}
 	}
 
@@ -310,59 +326,110 @@ public partial class Main : Node3D
 		Model.CancelEnemyAttack();
 		_dummyState = "stagger";
 		_dummyTimer = 1.1f;
+		_enemyStagger = 1.1f;
+		_enemyStaggerSpin = 0f;
 	}
 
 	// --- presentation -------------------------------------------------------
 
 	private void UpdatePresentation(float dt)
 	{
+		_time += dt;
+		UpdatePlayerPresentation(dt);
+		UpdateEnemyPresentation(dt);
+		Fx.Tick(dt);
+		UpdateCamera(dt);
+	}
+
+	private void UpdatePlayerPresentation(float dt)
+	{
 		var facingYaw = CombatArena.YawTowards(Vector3.Zero, FacingDirection());
 		_playerRoot.Position = PlayerPos;
 		_playerRoot.Rotation = new Vector3(0f, facingYaw, 0f);
+		PlayerRig.ResetPose();
 
-		var lunge = 0f;
-		var weaponSwing = 0f;
+		// Committed swing: wind-up, sweep and follow-through offset the rig only.
 		if (Model.CommitAction.Length > 0)
 		{
 			var ratio = Model.CommitPhaseRatio();
+			var lunge = 0f;
+			var swing = 0f;
+			var lean = 0f;
+			// Every value below starts where the previous phase ended, so the
+			// start-up -> active -> recovery seams are continuous.
 			switch (Model.CommitPhase)
 			{
 				case CombatModel.PhaseStartup:
-					lunge = -0.08f * ratio;
-					weaponSwing = Mathf.Lerp(0f, 0.9f, ratio);
+					lunge = Mathf.Lerp(0f, -0.08f, ratio);
+					swing = Mathf.Lerp(0f, 0.95f, ratio);
+					lean = Mathf.Lerp(0f, -0.1f, ratio);
 					break;
 				case CombatModel.PhaseActive:
-					lunge = 0.25f * ratio;
-					weaponSwing = Mathf.Lerp(0.9f, -0.9f, ratio);
+					lunge = Mathf.Lerp(-0.08f, 0.26f, ratio);
+					swing = Mathf.Lerp(0.95f, -0.95f, Animation.Smooth(ratio));
+					lean = Mathf.Lerp(-0.1f, 0.2f, ratio);
 					break;
 				case CombatModel.PhaseRecovery:
-					lunge = 0.12f * (1f - ratio);
-					weaponSwing = Mathf.Lerp(-0.9f, 0f, ratio);
+					lunge = Mathf.Lerp(0.26f, 0f, Animation.Smooth(ratio));
+					swing = Mathf.Lerp(-0.95f, 0f, Animation.Smooth(ratio));
+					lean = Mathf.Lerp(0.2f, 0f, Animation.Smooth(ratio));
 					break;
 			}
+
+			PlayerRig.Rig.Position = new Vector3(0f, 0f, -lunge);
+			PlayerRig.WeaponPivot.Rotation = new Vector3(
+				PlayerRig.WeaponRestRotation.X + lean,
+				swing,
+				PlayerRig.WeaponRestRotation.Z);
+			PlayerRig.BodyPivot.Rotation = new Vector3(lean * 1.1f, swing * 0.22f, 0f);
 		}
 
-		_playerBodyRoot.Position = new Vector3(0f, BodyHeight, -lunge);
-		_weaponPivot.Rotation = new Vector3(-0.3f, weaponSwing, 0.25f);
+		// Grabbed: lifted and shaken while the hold lasts.
+		_playerGrabBlend = Animation.Damp(_playerGrabBlend, Model.Grabbed ? 1f : 0f, 9f, dt);
+		if (_playerGrabBlend > 0.001f)
+		{
+			var readiness = Mathf.Clamp(Model.GrabbedElapsed / CombatModel.GrabEscapeDelay, 0f, 1f);
+			Animation.PlayerGrabbed(PlayerRig, _playerGrabBlend, 1f - (0.6f * readiness), _time);
+		}
 
-		var playerColor = Model.Stance == Stance.Guard
+		// Knocked down: interpolate into the grounded pose and back out.
+		var downTarget = Model.KnockedDown ? 1f : 0f;
+		_playerDownBlend = Animation.Damp(_playerDownBlend, downTarget, downTarget > _playerDownBlend ? 9f : 5f, dt);
+		if (_playerDownBlend > 0.001f)
+		{
+			Animation.PlayerDown(PlayerRig, _playerDownBlend);
+		}
+
+		_playerSquash = Mathf.Max(0f, _playerSquash - (dt * 3.2f));
+		if (_playerSquash > 0.001f)
+		{
+			PlayerRig.Rig.Scale = Animation.Squash(_playerSquash * 0.3f);
+		}
+
+		var bodyColor = Model.Stance == Stance.Guard
 			? new Color(0.25f, 0.55f, 1.0f)
 			: new Color(0.25f, 0.85f, 0.55f);
+		var accentColor = new Color(0.82f, 0.9f, 1f);
 		if (Model.KnockedDown)
 		{
-			playerColor = new Color(0.55f, 0.55f, 0.6f);
+			bodyColor = new Color(0.55f, 0.55f, 0.6f);
+			accentColor = new Color(0.75f, 0.75f, 0.8f);
 		}
 		else if (Model.Grabbed)
 		{
-			playerColor = new Color(0.6f, 0.4f, 0.95f);
+			bodyColor = new Color(0.6f, 0.4f, 0.95f);
+			accentColor = new Color(0.85f, 0.7f, 1f);
 		}
 
 		if (_playerFlash > 0f)
 		{
-			playerColor = Colors.White;
+			bodyColor = Colors.White;
+			accentColor = Colors.White;
 		}
 
-		_playerMaterial.AlbedoColor = playerColor;
+		PlayerRig.BodyMaterial.AlbedoColor = bodyColor;
+		PlayerRig.AccentMaterial.AlbedoColor = accentColor;
+		PlayerRig.GroundShadow(PlayerRig.Rig.Position.Y);
 
 		var shieldVisible = Model.Blocking;
 		_blockShield.Visible = shieldVisible;
@@ -401,38 +468,129 @@ public partial class Main : Node3D
 		}
 
 		UpdateTelegraph();
+	}
 
-		_airborneLift = Mathf.Lerp(_airborneLift, Model.TargetAirborne ? AirborneLift : 0f, Mathf.Min(1f, dt * 12f));
-		_dummyRoot.Position = DummyPos + new Vector3(0f, _airborneLift, 0f);
-		var dummyYaw = Model.EnemyPhase.Length > 0
+	private void UpdateEnemyPresentation(float dt)
+	{
+		_dummyRoot.Position = DummyPos;
+		var enemyYaw = Model.EnemyPhase.Length > 0
 			? CombatArena.YawTowards(Vector3.Zero, Model.EnemyDirection)
 			: CombatArena.YawTowards(DummyPos, PlayerPos);
-		_dummyRoot.Rotation = new Vector3(0f, dummyYaw, 0f);
+		_dummyRoot.Rotation = new Vector3(0f, enemyYaw, 0f);
+		EnemyRig.ResetPose();
+
+		var phase = Model.EnemyPhase;
+		if (phase.Length > 0)
+		{
+			var key = CombatModel.EnemyActionKey(Model.EnemyKind);
+			var timing = CombatModel.Timing(key);
+			var duration = phase switch
+			{
+				CombatModel.PhaseStartup => timing.Startup,
+				CombatModel.PhaseActive => timing.Active,
+				_ => timing.Recovery,
+			};
+			var ratio = duration <= 0.0001f ? 0f : Mathf.Clamp(1f - (Model.EnemyTimeLeft / duration), 0f, 1f);
+			Animation.EnemyPose(EnemyRig, (AttackKind)Mathf.Max(Model.EnemyKind, 0), phase, ratio);
+
+			if (phase == CombatModel.PhaseActive && _lastEnemyPhase != CombatModel.PhaseActive)
+			{
+				SpawnEnemyStrikeFx((AttackKind)Mathf.Max(Model.EnemyKind, 0));
+			}
+		}
+
+		_lastEnemyPhase = phase;
+
+		_enemyStagger = Mathf.Max(0f, _enemyStagger - dt);
+		if (_enemyStagger > 0f)
+		{
+			_enemyStaggerSpin += dt * 8.5f;
+			Animation.EnemyStagger(EnemyRig, Mathf.Clamp(_enemyStagger / 1.1f, 0f, 1f), _enemyStaggerSpin);
+		}
+
+		// Airborne arc: rise, hang, then land; the lift is a rig offset only.
+		if (Model.TargetAirborne && Model.AerialWindowLeft > 0f)
+		{
+			var t = Mathf.Clamp(1f - (Model.AerialWindowLeft / CombatModel.AerialWindowDuration), 0f, 1f);
+			// Clamp the sine: a tiny negative value at the end of the window would
+			// turn the fractional power into NaN.
+			var arc = Mathf.Pow(Mathf.Max(0f, Mathf.Sin(Animation.Smooth(t) * Mathf.Pi)), 0.7f);
+			_dummyLiftTarget = AirborneLift * arc * Animation.Smooth(Mathf.Min(1f, t * 5f));
+			_airborneSpin += dt * 0.9f;
+		}
+		else
+		{
+			_dummyLiftTarget = 0f;
+		}
+
+		_dummyLift = Mathf.Max(0f, Animation.Damp(_dummyLift, Mathf.Max(0f, _dummyLiftTarget),
+			Model.TargetAirborne ? 12f : 16f, dt));
+
+		var downTarget = Model.TargetControlKind == "knockdown" ? 1f : 0f;
+		_dummyDownBlend = Animation.Damp(_dummyDownBlend, downTarget, downTarget > _dummyDownBlend ? 9f : 5f, dt);
+		if (_dummyDownBlend > 0.001f)
+		{
+			Animation.EnemyDown(EnemyRig, _dummyDownBlend);
+		}
+
+		if (_dummyLift > 0.005f)
+		{
+			Animation.Airborne(EnemyRig, _dummyLift, _airborneSpin, 0.1f * Mathf.Sin(_airborneSpin * Mathf.Pi));
+		}
+
+		if (_wasAirborne && !Model.TargetAirborne)
+		{
+			Fx.SpawnRing(DummyPos, new Color(0.9f, 0.82f, 0.65f), 1.9f, 0.5f);
+			_dummySquash = 0.45f;
+		}
+
+		_wasAirborne = Model.TargetAirborne;
+
+		_dummySquash = Mathf.Max(0f, _dummySquash - (dt * 3.2f));
+		if (_dummySquash > 0.001f)
+		{
+			EnemyRig.Rig.Scale = Animation.Squash(_dummySquash * 0.32f);
+		}
 
 		var dummyColor = new Color(0.85f, 0.32f, 0.25f);
+		var accent = new Color(0.98f, 0.78f, 0.62f);
 		if (_dummyState is "stagger" or "controlled" || Model.TargetControlKind.Length > 0)
 		{
 			dummyColor = new Color(0.65f, 0.45f, 0.9f);
+			accent = new Color(0.85f, 0.72f, 1f);
 		}
 
 		if (_dummyFlash > 0f)
 		{
 			dummyColor = Colors.White;
+			accent = Colors.White;
 		}
 
 		if (Model.DummyHp <= 0)
 		{
 			dummyColor = new Color(0.28f, 0.3f, 0.34f);
+			accent = new Color(0.4f, 0.42f, 0.46f);
 		}
 
-		_dummyMaterial.AlbedoColor = dummyColor;
-		_dummyShadow.Position = new Vector3(0f, -_airborneLift + 0.02f, 0f);
-		_dummyShadow.Scale = new Vector3(1f - (0.35f * (_airborneLift / AirborneLift)), 1f,
-			1f - (0.35f * (_airborneLift / AirborneLift)));
+		EnemyRig.BodyMaterial.AlbedoColor = dummyColor;
+		EnemyRig.AccentMaterial.AlbedoColor = accent;
+		EnemyRig.GroundShadow(_dummyLift);
+
+		_dummyLabel.Position = new Vector3(0f, 2.25f + _dummyLift, 0f);
 		_dummyLabel.Text = Model.TargetAirborne ? "DUMMY (airborne)" : "DUMMY";
 		_dummyLabel.Modulate = Model.DummyHp <= 0 ? new Color(0.7f, 0.7f, 0.7f) : Colors.White;
 
-		UpdateCamera(dt);
+		if (Model.Grabbed)
+		{
+			var dir = CombatArena.Flat(PlayerPos - DummyPos);
+			var arm = DummyPos + new Vector3(0f, 1.3f, 0f) + (dir.LengthSquared() > 0.0001f ? dir.Normalized() * 0.45f : Vector3.Zero);
+			var chest = PlayerPos + new Vector3(0f, 1.0f + (0.3f * _playerGrabBlend), 0f);
+			Fx.ShowTether(arm, chest);
+		}
+		else
+		{
+			Fx.HideTether();
+		}
 	}
 
 	private void RebuildSwingArc()
@@ -442,6 +600,28 @@ public partial class Main : Node3D
 		// Key on the action, not its total duration: throw and launcher have equal
 		// totals but different range and cone.
 		_swingArcAction = Model.CommitAction;
+	}
+
+	private void SpawnEnemyStrikeFx(AttackKind kind)
+	{
+		var tuning = Model.EnemyTuning();
+		var color = TellColor(kind);
+		switch (kind)
+		{
+			case AttackKind.Blockable:
+				Fx.SpawnSlash(DummyPos, CombatArena.YawTowards(Vector3.Zero, Model.EnemyDirection), color, 0.3f);
+				break;
+			case AttackKind.Counterable:
+				Fx.SpawnThrust(DummyPos + new Vector3(0f, 1.0f, 0f), Model.EnemyDirection, tuning.Range, color, 0.26f);
+				break;
+			case AttackKind.Unblockable:
+				Fx.SpawnRing(DummyPos, color, 2.8f, 0.6f);
+				_cameraShake = 0.35f;
+				break;
+			default:
+				Fx.SpawnRing(DummyPos, color, 1.2f, 0.3f);
+				break;
+		}
 	}
 
 	private void UpdateTelegraph()
@@ -469,7 +649,7 @@ public partial class Main : Node3D
 		_telegraphMaterial.AlbedoColor = new Color(color.R, color.G, color.B, pulse);
 		_telegraph.Position = DummyPos + new Vector3(0f, 0.03f, 0f);
 		_telegraph.Rotation = new Vector3(0f, CombatArena.YawTowards(Vector3.Zero, Model.EnemyDirection), 0f);
-		_tellLabel.Position = DummyPos + new Vector3(0f, 2.5f, 0f);
+		_tellLabel.Position = DummyPos + new Vector3(0f, 2.6f + _dummyLift, 0f);
 		_tellLabel.Text = TellLabel((AttackKind)Model.EnemyKind);
 		_tellLabel.Modulate = color;
 	}
@@ -481,6 +661,13 @@ public partial class Main : Node3D
 		_cameraRig.Position = _cameraRig.Position.Lerp(PlayerPos + new Vector3(0f, 1.5f, 0f), Mathf.Min(1f, dt * 14f));
 		_cameraRig.Rotation = new Vector3(_cameraPitch, _cameraYaw, 0f);
 		_camera.Fov = 62f;
+
+		_cameraShake = Mathf.Max(0f, _cameraShake - (dt * 1.6f));
+		var shake = _cameraShake * 0.16f;
+		_camera.Position = _cameraRest + new Vector3(
+			Mathf.Sin(_time * 63f) * shake,
+			Mathf.Cos(_time * 47f) * shake * 0.8f,
+			0f);
 	}
 
 	private static Color TellColor(AttackKind kind) => kind switch
@@ -503,7 +690,8 @@ public partial class Main : Node3D
 	public string DebugSummary() =>
 		$"hp={Model.PlayerHp}/{Model.DummyHp} focus={Model.Focus} stance={Model.StanceName()} " +
 		$"pos=({PlayerPos.X:0.00},{PlayerPos.Z:0.00}) dist={CombatArena.FlatLength(DummyPos - PlayerPos):0.00} " +
-		$"dummy={_dummyState} enemy={Model.EnemyPhase} block={Model.Blocking} " +
+		$"dummy={_dummyState} enemy={Model.EnemyPhase} commit={Model.CommitAction}:{Model.CommitPhase} block={Model.Blocking} " +
+		$"lift={_dummyLift:0.00} down={_playerDownBlend:0.00} counter={Model.CounterWindowLeft:0.00} " +
 		$"cd_basic={Model.CooldownLeft("basic_attack"):0.00} msg={Message}";
 
 	// --- messaging ----------------------------------------------------------
@@ -559,6 +747,47 @@ public partial class Main : Node3D
 			"defeat" => "Defeated. Press R to reset.",
 			_ => eventName.Replace('_', ' '),
 		};
+
+		PlayEventFx(eventName);
+		if (eventName == "riposte_started")
+		{
+			// Match the 2D reference: the riposte cancels the enemy strike the
+			// moment it is committed, so a late-window press cannot be hit. The
+			// stagger spin started here simply plays on as the landed flourish;
+			// the resolved "riposte" event must not trigger a second interrupt.
+			InterruptDummy();
+		}
+	}
+
+	private void PlayEventFx(string eventName)
+	{
+		switch (eventName)
+		{
+			case "blocked":
+				Fx.SpawnRing(PlayerPos, new Color(0.35f, 0.85f, 1f), 1.15f, 0.32f);
+				_playerSquash = 0.3f;
+				_blockFlash = Mathf.Max(_blockFlash, 0.15f);
+				break;
+			case "knockdown":
+				Fx.SpawnRing(PlayerPos, new Color(1f, 0.32f, 0.26f), 2.2f, 0.5f);
+				_cameraShake = 0.32f;
+				_playerSquash = 0.5f;
+				break;
+			case "grabbed":
+				Fx.SpawnRing(PlayerPos, new Color(0.72f, 0.35f, 1f), 1.4f, 0.4f);
+				_playerSquash = 0.35f;
+				break;
+			case "grab_escape":
+			case "grab_auto_recover":
+				Fx.SpawnRing(PlayerPos, new Color(0.86f, 0.55f, 1f), 2.1f, 0.45f);
+				_playerSquash = 0.3f;
+				break;
+			case "throw":
+			case "aerial_hit":
+				Fx.SpawnRing(DummyPos, new Color(0.92f, 0.8f, 0.6f), 1.7f, 0.45f);
+				_dummySquash = 0.4f;
+				break;
+		}
 	}
 
 	private string ExpireGuardMessage()
@@ -611,12 +840,53 @@ public partial class Main : Node3D
 		_blockFlash = 0f;
 		_swingArcAction = "";
 		_telegraphCacheKey = "";
-		_airborneLift = 0f;
+		_lastEnemyPhase = "";
+		_time = 0f;
+		_playerDownBlend = 0f;
+		_playerGrabBlend = 0f;
+		_playerSquash = 0f;
+		_dummyDownBlend = 0f;
+		_dummyLift = 0f;
+		_dummyLiftTarget = 0f;
+		_dummySquash = 0f;
+		_airborneSpin = 0f;
+		_wasAirborne = false;
+		_enemyStagger = 0f;
+		_enemyStaggerSpin = 0f;
+		_cameraShake = 0f;
 		Message = "Move close. The dummy cycles yellow, cyan, red, then purple grab tells.";
+
+		if (PlayerRig != null)
+		{
+			PlayerRig.ResetPose();
+			_playerRoot.Position = PlayerPos;
+		}
+
+		if (EnemyRig != null)
+		{
+			EnemyRig.ResetPose();
+			_dummyRoot.Position = DummyPos;
+		}
+
+		if (Fx != null)
+		{
+			Fx.ResetAll();
+		}
+
 		if (_swingArc != null)
 		{
 			_swingArc.Position = PlayerPos + new Vector3(0f, 0.02f, 0f);
 			_swingArc.Visible = false;
+		}
+
+		if (_telegraph != null)
+		{
+			_telegraph.Visible = false;
+		}
+
+		if (_tellLabel != null)
+		{
+			_tellLabel.Visible = false;
 		}
 
 		if (_hud != null)
@@ -661,19 +931,8 @@ public partial class Main : Node3D
 
 		_playerRoot = new Node3D { Name = "PlayerRoot" };
 		AddChild(_playerRoot);
-		_playerMaterial = Visuals.MakeMaterial(new Color(0.25f, 0.55f, 1f));
-		_playerBody = Visuals.MakeMesh("PlayerBody", Visuals.Capsule(0.34f, 1.7f), _playerMaterial, Vector3.Zero);
-		_playerBodyRoot = new Node3D { Name = "PlayerBodyRoot", Position = new Vector3(0f, BodyHeight, 0f) };
-		_playerBodyRoot.AddChild(_playerBody);
-		_playerRoot.AddChild(_playerBodyRoot);
-		_playerBodyRoot.AddChild(Visuals.MakeMesh("PlayerNose", Visuals.Box(0.16f, 0.16f, 0.4f),
-			Visuals.MakeMaterial(new Color(0.95f, 0.97f, 1f)), new Vector3(0f, 1.35f, -0.4f)));
-
-		_weaponPivot = new Node3D { Name = "WeaponPivot", Position = new Vector3(0.34f, 1.05f, -0.05f) };
-		var weapon = Visuals.MakeMesh("Weapon", Visuals.Box(0.07f, 0.07f, 1.25f),
-			Visuals.MakeMaterial(new Color(0.85f, 0.9f, 1f)), new Vector3(0f, 0f, -0.6f));
-		_weaponPivot.AddChild(weapon);
-		_playerRoot.AddChild(_weaponPivot);
+		PlayerRig = FighterRig.Build("PlayerRig", new Color(0.25f, 0.55f, 1f), new Color(0.82f, 0.9f, 1f));
+		_playerRoot.AddChild(PlayerRig);
 
 		_shieldMaterial = Visuals.MakeMaterial(new Color(0.2f, 0.65f, 1f, 0.7f), unshaded: true, transparent: true);
 		_blockShield = Visuals.MakeMesh("BlockShield", Visuals.Box(1.0f, 1.35f, 0.07f), _shieldMaterial,
@@ -691,28 +950,24 @@ public partial class Main : Node3D
 		_swingArc.Visible = false;
 		AddChild(_swingArc);
 
-		var dummyRoot = new Node3D { Name = "DummyRoot" };
-		AddChild(dummyRoot);
-		_dummyMaterial = Visuals.MakeMaterial(new Color(0.85f, 0.32f, 0.25f));
-		_dummyBody = Visuals.MakeMesh("DummyBody", Visuals.Capsule(0.36f, 1.75f), _dummyMaterial, new Vector3(0f, 0.9f, 0f));
-		dummyRoot.AddChild(_dummyBody);
-		_dummyShadow = Visuals.MakeMesh("DummyShadow", new CylinderMesh { TopRadius = 0.55f, BottomRadius = 0.55f, Height = 0.02f },
-			Visuals.MakeMaterial(new Color(0.06f, 0.08f, 0.12f, 0.7f), unshaded: true, transparent: true),
-			new Vector3(0f, 0.02f, 0f));
-		_dummyShadow.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-		dummyRoot.AddChild(_dummyShadow);
+		_dummyRoot = new Node3D { Name = "DummyRoot" };
+		AddChild(_dummyRoot);
+		EnemyRig = FighterRig.Build("EnemyRig", new Color(0.85f, 0.32f, 0.25f), new Color(0.98f, 0.78f, 0.62f), 0.92f);
+		EnemyRig.Weapon.Mesh = Visuals.Box(0.12f, 0.12f, 1.45f);
+		EnemyRig.Weapon.Position = new Vector3(0f, 0f, -0.72f);
+		_dummyRoot.AddChild(EnemyRig);
 		_dummyLabel = new Label3D
 		{
+			Name = "DummyLabel",
 			Text = "DUMMY",
 			FontSize = 48,
-			Position = new Vector3(0f, 2.2f, 0f),
+			Position = new Vector3(0f, 2.25f, 0f),
 			Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
 			NoDepthTest = false,
 			Modulate = Colors.White,
 			OutlineSize = 6,
 		};
-		dummyRoot.AddChild(_dummyLabel);
-		_dummyRoot = dummyRoot;
+		_dummyRoot.AddChild(_dummyLabel);
 
 		_telegraphMaterial = Visuals.MakeMaterial(new Color(1f, 0.85f, 0.25f, 0.22f), unshaded: true, transparent: true);
 		_telegraph = Visuals.MakeMesh("Telegraph", Visuals.BuildGroundFan(2.4f, 55f), _telegraphMaterial, new Vector3(0f, 0.03f, 0f));
@@ -722,6 +977,7 @@ public partial class Main : Node3D
 
 		_tellLabel = new Label3D
 		{
+			Name = "TellLabel",
 			Text = "",
 			FontSize = 44,
 			Position = new Vector3(0f, 2.6f, 0f),
@@ -732,12 +988,15 @@ public partial class Main : Node3D
 		};
 		AddChild(_tellLabel);
 
+		Fx = new CombatFx { Name = "Fx" }.Build();
+		AddChild(Fx);
+
 		_cameraRig = new Node3D { Name = "CameraRig", Position = new Vector3(-3.2f, 1.5f, 0f) };
 		AddChild(_cameraRig);
 		_camera = new Camera3D
 		{
 			Name = "Camera",
-			Position = new Vector3(0f, 0f, 5.4f),
+			Position = _cameraRest,
 			Current = true,
 			Fov = 62f,
 			Near = 0.05f,
@@ -790,8 +1049,6 @@ public partial class Main : Node3D
 			}
 		}
 	}
-
-	private Node3D _dummyRoot;
 
 	private void SetupInput()
 	{

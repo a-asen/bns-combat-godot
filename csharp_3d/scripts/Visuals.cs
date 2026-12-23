@@ -2,7 +2,9 @@ using Godot;
 
 namespace BnsCombat3D;
 
-/// <summary>Procedural mesh/material helpers: no external art assets are used.</summary>
+/// <summary>
+/// Procedural mesh/material helpers: no external art assets are used.
+/// </summary>
 public static class Visuals
 {
 	public static StandardMaterial3D MakeMaterial(Color color, bool unshaded = false, bool transparent = false)
@@ -48,6 +50,34 @@ public static class Visuals
 		return surface.Commit();
 	}
 
+	/// <summary>
+	/// Curved strip on the XZ plane used for slash trails: a thin band between two
+	/// radii spanning the given half-angle around local -Z.
+	/// </summary>
+	public static ArrayMesh BuildArcRibbon(float innerRadius, float outerRadius, float halfAngleDegrees, int segments = 24)
+	{
+		var halfAngle = Mathf.DegToRad(Mathf.Min(halfAngleDegrees, 180f));
+		var surface = new SurfaceTool();
+		surface.Begin(Mesh.PrimitiveType.Triangles);
+		for (var i = 0; i < segments; i++)
+		{
+			var a0 = -halfAngle + (2f * halfAngle * i / segments);
+			var a1 = -halfAngle + (2f * halfAngle * (i + 1) / segments);
+			var inner0 = new Vector3(Mathf.Sin(a0) * innerRadius, 0f, -Mathf.Cos(a0) * innerRadius);
+			var inner1 = new Vector3(Mathf.Sin(a1) * innerRadius, 0f, -Mathf.Cos(a1) * innerRadius);
+			var outer0 = new Vector3(Mathf.Sin(a0) * outerRadius, 0f, -Mathf.Cos(a0) * outerRadius);
+			var outer1 = new Vector3(Mathf.Sin(a1) * outerRadius, 0f, -Mathf.Cos(a1) * outerRadius);
+			AddVertex(surface, inner0);
+			AddVertex(surface, outer0);
+			AddVertex(surface, outer1);
+			AddVertex(surface, inner0);
+			AddVertex(surface, outer1);
+			AddVertex(surface, inner1);
+		}
+
+		return surface.Commit();
+	}
+
 	private static void AddVertex(SurfaceTool surface, Vector3 vertex)
 	{
 		surface.SetNormal(Vector3.Up);
@@ -72,4 +102,15 @@ public static class Visuals
 
 	public static CapsuleMesh Capsule(float radius, float height) =>
 		new() { Radius = radius, Height = height, RadialSegments = 16, Rings = 8 };
+
+	public static SphereMesh Sphere(float radius) =>
+		new() { Radius = radius, Height = radius * 2f, RadialSegments = 16, Rings = 8 };
+
+	public static TorusMesh Ring() => new()
+	{
+		InnerRadius = 0.82f,
+		OuterRadius = 1.0f,
+		Rings = 32,
+		RingSegments = 12,
+	};
 }
